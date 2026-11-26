@@ -120,8 +120,10 @@ class RatingGauge(_Themed, tkinter.Canvas):
         draw.ellipse(box, outline=resolve(T.BORDER), width=width * ss)
         if fraction > 0:
             draw.arc(box, start=-90, end=-90 + 360 * fraction, fill=color, width=width * ss)
-            # round caps at both ends of the coloured arc
-            cx, cy, radius = size * ss / 2, size * ss / 2, (size * ss - width * ss) / 2
+            # Round caps at both ends of the coloured arc. Pillow draws a thick arc *inward* from
+            # its box, so the middle of the stroke is half a stroke-width inside the box edge.
+            box_radius = (box[2] - box[0]) / 2
+            cx, cy, radius = size * ss / 2, size * ss / 2, box_radius - width * ss / 2
             for angle in (-90, -90 + 360 * fraction):
                 x = cx + radius * math.cos(math.radians(angle))
                 y = cy + radius * math.sin(math.radians(angle))

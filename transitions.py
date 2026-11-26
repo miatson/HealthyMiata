@@ -237,7 +237,7 @@ class Splash(Overlay):
         self.progress_shown += (self.progress_target - self.progress_shown) * 0.12
         self.canvas.coords(self.bar, self.bar_left, self.bar_y,
                            self.bar_left + max(1, self.bar_w * self.progress_shown), self.bar_y)
-        self.after(16, self._tick)
+        self.app.after(16, self._tick)        # timer on the main window (see ui_effects.animate)
 
     def finish(self, minimum_seconds=1.4, on_done=None, ready_text=""):
         """Fade into the app - but show the splash for at least `minimum_seconds`."""
@@ -247,7 +247,7 @@ class Splash(Overlay):
         self.progress_target = 1.0
         self.set_status(ready_text)
         wait = max(0.0, minimum_seconds - (time.perf_counter() - self.started))
-        self.after(int(wait * 1000) + 300, lambda: self.fade_out(500, on_done))
+        self.app.after(int(wait * 1000) + 300, lambda: self.fade_out(500, on_done))
 
 
 # --------------------------------------------------------------------------
@@ -266,5 +266,5 @@ def crossfade(app, area, bg, change, duration_ms=300):
     # Let Windows fully paint the change (still hidden under the picture) before fading,
     # otherwise half-drawn parts could show through.
     app.update()
-    overlay.after(30, overlay.fade_out, duration_ms)
+    app.after(30, lambda: None if overlay.closed else overlay.fade_out(duration_ms))
     return overlay

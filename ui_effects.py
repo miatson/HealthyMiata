@@ -150,16 +150,25 @@ def ease_in_out(t):
 
 
 def animate(widget, duration_ms, on_step, on_done=None, easing=ease_out_cubic):
-    """Call on_step(progress) about 60 times a second, with progress going 0 → 1."""
+    """Call on_step(progress) about 60 times a second, with progress going 0 → 1.
+
+    The timer runs on the main window (widget._root()), not on `widget` itself: if a
+    temporary window (an overlay, the toast) closed itself at the end of its own
+    animation, Tkinter would then try to clean up a timer on a window that no longer
+    exists - which raises an error."""
     start = time.perf_counter()
+    root = widget._root()
 
     def tick():
-        if not widget.winfo_exists():       # the widget was closed meanwhile
+        try:
+            if not widget.winfo_exists():   # the widget was closed meanwhile
+                return
+        except tkinter.TclError:
             return
         t = min(1.0, (time.perf_counter() - start) * 1000 / duration_ms)
         on_step(easing(t))
         if t < 1.0:
-            widget.after(16, tick)
+            root.after(16, tick)
         elif on_done:
             on_done()
 

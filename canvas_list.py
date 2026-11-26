@@ -431,7 +431,8 @@ class CanvasList(FastFrame):
         for item in c.find_all():                   # everything drawn after this card
             if item > block.last_id:
                 c.addtag_withtag("sliding", item)
-        lines = [(item, self.bottom(item), self.colors(item)) for item in block.details_items]
+        rows = [(row["panel"], row["bottom"], [(item, self.colors(item)[0]) for item in row["items"]])
+                for row in block.details_rows]
         moved = [0.0]
 
         def apply(shrink):
@@ -443,12 +444,18 @@ class CanvasList(FastFrame):
             card_bottom = open_bottom - shrink
             self.set_box_bottom(card, card_bottom)
             inner_bottom = card_bottom - S(18)
-            for item, item_bottom, (color, bg) in lines:
-                visible = max(0.0, min(1.0, (inner_bottom - item_bottom) / S(20) + 1))
+            for panel, row_bottom, texts in rows:
+                # each row (its panel and text) appears as the card's edge passes it
+                visible = max(0.0, min(1.0, (inner_bottom - row_bottom) / S(20) + 1))
                 if visible <= 0:
-                    c.itemconfigure(item, state="hidden")
-                else:
-                    c.itemconfigure(item, state="normal", fill=blend(bg, color, visible))
+                    c.itemconfigure(panel, state="hidden")
+                    for item, _ in texts:
+                        c.itemconfigure(item, state="hidden")
+                    continue
+                c.itemconfigure(panel, state="normal")
+                self.recolor_box(panel, blend(T.CARD, T.SUBTLE, visible))
+                for item, color in texts:
+                    c.itemconfigure(item, state="normal", fill=blend(T.CARD, color, visible))
 
         def step(progress):
             apply(height * (1 - progress) if opening else height * progress)
@@ -506,20 +513,54 @@ class CanvasList(FastFrame):
 
 CARD_MARGIN = 9        # space above and below every card
 CARD_PAD = 26          # space between a card's edge and its content
+PANEL_PAD_X = 14       # space between a text panel's edge and its text (left/right)
+PANEL_PAD_Y = 9        # ... (top/bottom)
+PANEL_RADIUS = 8
 
 
-def numbered_lines(L, x, y, lines, marker, size, color, bg, width, gap, bold_marker=False):
-    """Draw a list (numbered steps or bullet points) with one item per line, a fixed
-    column for the number/bullet so wrapped lines line up, and a gap between items.
-    Returns (items drawn, bottom)."""
-    items, bottom = [], y
+def panel(L, x0, y0, x1, draw_content, fill):
+    """Draw some content, then a soft rounded panel behind it.
+
+    draw_content(x, y, width) draws inside the panel and returns (lowest item, bottom).
+    "Lowest item" is whatever sits at the bottom of the content's layers - the panel
+    is placed right under it. Returns (panel tag, panel bottom)."""
+    lowest, bottom = draw_content(x0 + S(PANEL_PAD_X), y0 + S(PANEL_PAD_Y), x1 - x0 - 2 * S(PANEL_PAD_X))
+    y1 = bottom + S(PANEL_PAD_Y)
+    return L.box(x0, y0, x1, y1, S(PANEL_RADIUS), fill, below=lowest), y1
+
+
+def text_panel(L, x0, y0, x1, text, size, color, fill, weight="normal"):
+    """One wrapped text in its own panel. Returns (panel tag, text item, bottom)."""
+    holder = []
+
+    def content(x, y, width):
+        item = L.text(x, y, text, size, weight, color=color, bg=fill, width=width)
+        holder.append(item)
+        return item, L.bottom(item)
+
+    tag, bottom = panel(L, x0, y0, x1, content, fill)
+    return tag, holder[0], bottom
+
+
+def panel_rows(L, x0, x1, y, lines, marker, size, color, fill, gap):
+    """A list (numbered steps or bullet points) with every item in its own panel, a fixed
+    column for the number/bullet so wrapped lines line up, and a gap between panels.
+    Returns (rows, bottom); each row is {"panel", "items", "bottom"}."""
+    rows, top = [], y
     indent = S(26)
     for i, line in enumerate(lines, start=1):
-        mark = L.text(x, bottom, marker(i), size, "bold" if bold_marker else "normal", color=color, bg=bg)
-        body = L.text(x + indent, bottom, line, size, color=color, bg=bg, width=width - indent)
-        items += [mark, body]
-        bottom = max(L.bottom(mark), L.bottom(body)) + S(gap)
-    return items, bottom - S(gap)
+        items = []
+
+        def content(x, cy, width, i=i, line=line, items=items):
+            mark = L.text(x, cy, marker(i), size, color=color, bg=fill)
+            body = L.text(x + indent, cy, line, size, color=color, bg=fill, width=width - indent)
+            items += [mark, body]
+            return mark, max(L.bottom(mark), L.bottom(body))
+
+        tag, bottom = panel(L, x0, top, x1, content, fill)
+        rows.append({"panel": tag, "items": items, "bottom": bottom})
+        top = bottom + S(gap)
+    return rows, top - S(gap)
 
 
 def card_background(L, left, top, right, bottom, first_item):
@@ -534,7 +575,8 @@ def card_background(L, left, top, right, bottom, first_item):
 # --------------------------------------------------------------------------
 
 class DiagnosisBlock:
-    """The 'Diagnosis' card at the top of the Health tab: an ordered to-do list."""
+    """The 'Diagnosis' card at the top of the Health tab: an ordered to-do list,
+    every step in its own panel."""
 
     def __init__(self, steps, more=0):
         self.steps, self.more = steps, more      # steps: [(title, why), ...]
@@ -544,32 +586,39 @@ class DiagnosisBlock:
         pad = S(CARD_PAD)
         heading = L.text(left + pad, top + S(22), t("dx_title"), 20, "bold")
         y_now = L.bottom(heading) + S(6)
-        text_right = right - pad
+        x0, x1 = left + pad, right - pad
 
         if not self.steps:
             ok = T.STATUS_STYLE["ok"]["color"]
-            mark = L.text(left + pad, y_now + S(12), "✓", 18, "bold", ok)
-            title = L.text(left + pad + S(34), y_now + S(12), t("dx_all_good"), 17, "bold",
-                           width=text_right - left - pad - S(34))
-            why = L.text(left + pad + S(34), L.bottom(title) + S(6), t("dx_all_good_why"), 15, color=T.SECONDARY,
-                         width=text_right - left - pad - S(34))
-            y_now = max(L.bottom(mark), L.bottom(why))
+
+            def all_good(x, cy, width):
+                mark = L.text(x, cy, "✓", 18, "bold", ok, bg=T.SUBTLE)
+                title = L.text(x + S(34), cy, t("dx_all_good"), 17, "bold", bg=T.SUBTLE, width=width - S(34))
+                why = L.text(x + S(34), L.bottom(title) + S(6), t("dx_all_good_why"), 15, color=T.SECONDARY,
+                             bg=T.SUBTLE, width=width - S(34))
+                return mark, max(L.bottom(mark), L.bottom(why))
+
+            _, y_now = panel(L, x0, y_now + S(12), x1, all_good, T.SUBTLE)
         else:
-            intro = L.text(left + pad, y_now, t("dx_intro"), 15, color=T.SECONDARY, width=text_right - left - pad)
-            y_now = L.bottom(intro) + S(18)
+            intro = L.text(x0, y_now, t("dx_intro"), 15, color=T.SECONDARY, width=x1 - x0)
+            y_now = L.bottom(intro) + S(16)
             badge = S(30)
-            text_x = left + pad + badge + S(16)
             for number, (title_text, why_text) in enumerate(self.steps, start=1):
-                number_item = L.text(left + pad + badge / 2, y_now + badge / 2, str(number), 14, "bold", anchor="center",
-                                     bg=T.SUBTLE)
-                L.box(left + pad, y_now, left + pad + badge, y_now + badge, badge // 2, T.SUBTLE, below=number_item)
-                title = L.text(text_x, y_now + S(3), title_text, 16, "bold", width=text_right - text_x)
-                why = L.text(text_x, L.bottom(title) + S(5), why_text, 15, color=T.SECONDARY,
-                             width=text_right - text_x)
-                y_now = max(y_now + badge, L.bottom(why)) + S(18)
-            y_now -= S(18)
+
+                def step(x, cy, width, number=number, title_text=title_text, why_text=why_text):
+                    number_item = L.text(x + badge / 2, cy + badge / 2, str(number), 14, "bold", anchor="center")
+                    circle = L.box(x, cy, x + badge, cy + badge, badge // 2, T.CARD, below=number_item)
+                    text_x = x + badge + S(16)
+                    title = L.text(text_x, cy + S(3), title_text, 16, "bold", bg=T.SUBTLE, width=x + width - text_x)
+                    why = L.text(text_x, L.bottom(title) + S(5), why_text, 15, color=T.SECONDARY, bg=T.SUBTLE,
+                                 width=x + width - text_x)
+                    return circle, max(cy + badge, L.bottom(why))      # the circle is the lowest layer
+
+                _, y_now = panel(L, x0, y_now, x1, step, T.SUBTLE)
+                y_now += S(10)
+            y_now -= S(10)
             if self.more:
-                more = L.text(text_x, y_now + S(16), tn("dx_more", self.more), 14, color=T.MUTED)
+                more = L.text(x0 + S(PANEL_PAD_X), y_now + S(14), tn("dx_more", self.more), 14, color=T.MUTED)
                 y_now = L.bottom(more)
 
         bottom = y_now + S(24)
@@ -613,9 +662,9 @@ class MessageBlock:
         top = y + S(CARD_MARGIN)
         pad = S(CARD_PAD)
         title = L.text(left + pad, top + S(22), self.title, 19, "bold")
-        message = L.text(left + pad, L.bottom(title) + S(8), self.message, 15, color=T.SECONDARY,
-                         width=right - left - 2 * pad)
-        bottom = L.bottom(message) + S(22)
+        _, _, bottom = text_panel(L, left + pad, L.bottom(title) + S(12), right - pad, self.message, 15,
+                                  T.SECONDARY, T.SUBTLE)
+        bottom += S(22)
         card_background(L, left, top, right, bottom, title)
         return bottom + S(CARD_MARGIN)
 
@@ -642,7 +691,7 @@ class CardBlock:
         self.result = result
         self.on_action = on_action        # on_action(target, button text)
         self.details_open = False
-        self.details_items = []
+        self.details_rows = []
         self.details_height = 0
         self.card_box = None
 
@@ -672,42 +721,41 @@ class CardBlock:
         middle = (title_box[1] + title_box[3]) / 2
         L.text(left + pad, middle, "●", 14, color=color, anchor="w")
         L.text(text_right, middle, t(f"status_{r.status}"), 14, "bold", color, anchor="e")
-        summary = L.text(text_x, L.bottom(title) + S(8), r.summary, 16, color=T.SECONDARY,
-                         width=text_right - text_x)
-        y_now = L.bottom(summary)
+        _, _, y_now = text_panel(L, text_x, L.bottom(title) + S(10), text_right, r.summary, 16, T.SECONDARY, T.SUBTLE)
 
-        # "How to fix" box: numbered steps and buttons that open the right Windows tool
+        # "How to fix" box: every step in its own panel, then buttons that open the right Windows tool
         if r.fix or r.actions:
-            box_top = y_now + S(18)
-            inner_x = text_x + S(20)
-            inner_width = text_right - inner_x - S(20)
-            iy = box_top + S(18)
-            first_inside = None
+            box_top = y_now + S(14)
+            inner_x0, inner_x1 = text_x + S(16), text_right - S(16)
+            iy = box_top + S(16)
+            lowest_inside = None
             if r.fix:
-                heading = L.text(inner_x, iy, t("how_to_fix"), 15, "bold", bg=T.SUBTLE)
-                first_inside = heading
-                _, iy = numbered_lines(L, inner_x, L.bottom(heading) + S(10), r.fix, lambda n: f"{n}.",
-                                       15, T.TEXT, T.SUBTLE, inner_width, gap=8)
+                heading = L.text(inner_x0 + S(4), iy, t("how_to_fix"), 15, "bold", bg=T.SUBTLE)
+                rows, iy = panel_rows(L, inner_x0, inner_x1, L.bottom(heading) + S(10), r.fix,
+                                      lambda n: f"{n}.", 15, T.TEXT, T.CARD, gap=8)
+                lowest_inside = heading
             if r.actions:
-                iy += S(16) if r.fix else 0
-                bx = inner_x - S(2)
+                iy += S(14) if r.fix else 0
+                bx = inner_x0
                 for label, target in r.actions:
                     caption = L.text(bx + S(16), iy + S(19), label + "  ↗", 14, bg=T.CARD, anchor="w")
                     bx1 = L.right_edge(caption) + S(16)
                     button = L.box(bx, iy, bx1, iy + S(38), S(9), T.CARD, T.BORDER_STRONG, below=caption)
-                    first_inside = first_inside or button     # the button's background is its lowest item
+                    lowest_inside = lowest_inside or button     # the button's background is its lowest item
                     L.hover_target((bx, iy, bx1, iy + S(38)), S(9), bg=T.SUBTLE,
                                    on_click=lambda t_=target, n=label: self.on_action(t_, n),
                                    on_enter=lambda b=button: L.recolor_box(b, T.BORDER),
                                    on_leave=lambda b=button: L.recolor_box(b, T.CARD))
                     bx = bx1 + S(12)
                 iy += S(38)
-            box_bottom = iy + S(18)
-            L.box(text_x, box_top, text_right, box_bottom, S(11), T.SUBTLE, below=first_inside)
+            box_bottom = iy + S(16)
+            # The heading was drawn first inside the box (or the first button, if there are no steps),
+            # so putting the box right under it puts it under everything inside.
+            L.box(text_x, box_top, text_right, box_bottom, S(11), T.SUBTLE, below=lowest_inside)
             y_now = box_bottom
 
         # "Show details" link - the technical text is only drawn while it's open
-        self.details_items = []
+        self.details_rows = []
         self.details_height = 0
         if r.details:
             label = (t("hide_details") + "   ▴") if self.details_open else (t("show_details") + "   ▾")
@@ -720,8 +768,8 @@ class CardBlock:
             y_now = L.bottom(toggle)
             if self.details_open:
                 closed_end = y_now
-                self.details_items, y_now = numbered_lines(L, text_x, y_now + S(10), r.details, lambda n: "•",
-                                                           15, T.TEXT, T.CARD, text_right - text_x, gap=6)
+                self.details_rows, y_now = panel_rows(L, text_x, text_right, y_now + S(10), r.details,
+                                                      lambda n: "•", 15, T.TEXT, T.SUBTLE, gap=6)
                 self.details_height = y_now - closed_end     # how much taller the card is when open
 
         bottom = y_now + S(22)
@@ -767,9 +815,10 @@ class OverviewBlock:
 
 
 class SpecBlock:
-    """One section of the System tab: label / value rows. Click a value to copy it."""
+    """One section of the System tab: every label / value row in its own panel.
+    Click a value to copy it."""
 
-    LABEL_WIDTH = 230
+    LABEL_WIDTH = 220
 
     def __init__(self, title, rows, on_copy):
         self.title, self.rows, self.on_copy = title, rows, on_copy
@@ -779,23 +828,28 @@ class SpecBlock:
         top = y + S(CARD_MARGIN)
         pad = S(CARD_PAD)
         heading = L.text(left + pad, top + S(22), self.title, 19, "bold")
-        row_y = L.bottom(heading) + S(14)
-        value_x = left + pad + S(self.LABEL_WIDTH)
-        value_width = right - pad - value_x
+        row_y = L.bottom(heading) + S(12)
+        x0, x1 = left + pad, right - pad
         for label, value in self.rows:
             if value is None:        # sub-heading, e.g. one RAM stick
-                sub = L.text(left + pad, row_y + S(10), label, 16, "bold")
-                row_y = L.bottom(sub) + S(10)
+                sub = L.text(x0 + S(4), row_y + S(10), label, 16, "bold")
+                row_y = L.bottom(sub) + S(8)
                 continue
-            name = L.text(left + pad, row_y, label, 15, color=T.MUTED, width=S(self.LABEL_WIDTH) - S(16))
-            val = L.text(value_x, row_y, str(value), 15, width=value_width)
-            vb = c.bbox(val)
-            L.hover_target((vb[0] - S(4), vb[1] - S(2), vb[2] + S(4), vb[3] + S(2)), ring=False,
-                           on_click=lambda v=str(value), n=label: self.on_copy(v, t("copied", what=n)),
-                           on_enter=lambda i=val: c.itemconfigure(i, fill=resolve(T.LINK_HOVER)),
-                           on_leave=lambda i=val: c.itemconfigure(i, fill=resolve(T.TEXT)))
-            row_y = max(L.bottom(name), L.bottom(val)) + S(12)
-        bottom = row_y + S(12)
+
+            def content(x, cy, width, label=label, value=value):
+                name = L.text(x, cy, label, 15, color=T.MUTED, bg=T.SUBTLE, width=S(self.LABEL_WIDTH) - S(16))
+                value_x = x + S(self.LABEL_WIDTH)
+                val = L.text(value_x, cy, str(value), 15, bg=T.SUBTLE, width=x + width - value_x)
+                vb = c.bbox(val)
+                L.hover_target((vb[0] - S(4), vb[1] - S(2), vb[2] + S(4), vb[3] + S(2)), ring=False,
+                               on_click=lambda v=str(value), n=label: self.on_copy(v, t("copied", what=n)),
+                               on_enter=lambda i=val: c.itemconfigure(i, fill=resolve(T.LINK_HOVER)),
+                               on_leave=lambda i=val: c.itemconfigure(i, fill=resolve(T.TEXT)))
+                return name, max(L.bottom(name), L.bottom(val))
+
+            _, row_y = panel(L, x0, row_y, x1, content, T.SUBTLE)
+            row_y += S(6)
+        bottom = row_y - S(6) + S(22)
         card_background(L, left, top, right, bottom, heading)
         return bottom + S(CARD_MARGIN)
 
@@ -809,7 +863,7 @@ class LanguageBlock:
         self.needs_restart = needs_restart
         self.on_select, self.on_restart = on_select, on_restart
         self.buttons = {}                     # code -> (box tag, caption item)
-        self.note_items, self.restart_box = [], None
+        self.note_items, self.note_panel, self.restart_box = [], None, None
 
     def pick(self, L, code):
         """Animate the highlight moving to the clicked language, then save the choice."""
@@ -832,10 +886,21 @@ class LanguageBlock:
 
     def reveal_note(self, L):
         """Fade in the 'restart to apply' note and button."""
-        if self.restart_box:
-            animate(L, 280, lambda p: L.recolor_box(self.restart_box, blend(T.CARD, T.PRIMARY, p)))
-        if self.note_items:
-            L.fade_in(280, items=self.note_items)
+        note, caption = self.note_items if self.note_items else (None, None)
+
+        def step(p):
+            # Everything starts as the card's colour (invisible) and fades to its real colour.
+            if self.note_panel:
+                L.recolor_box(self.note_panel, blend(T.CARD, T.SUBTLE, p))
+            if note:
+                L.canvas.itemconfigure(note, fill=blend(T.CARD, T.TEXT, p))
+            if self.restart_box:
+                L.recolor_box(self.restart_box, blend(T.CARD, T.PRIMARY, p))
+            if caption:
+                L.canvas.itemconfigure(caption, fill=blend(T.CARD, T.PRIMARY_TEXT, p))
+
+        step(0)
+        animate(L, 280, step)
 
     def draw(self, L, left, right, y):
         top = y + S(CARD_MARGIN)
@@ -863,11 +928,11 @@ class LanguageBlock:
             bx = bx1 + S(12)
         bottom = by + S(42)
 
-        self.note_items, self.restart_box = [], None
+        self.note_items, self.note_panel, self.restart_box = [], None, None
         if self.needs_restart:
-            note = L.text(left + pad, bottom + S(18), t("restart_note"), 15, color=T.TEXT,
-                          width=right - left - 2 * pad)
-            ry = L.bottom(note) + S(12)
+            self.note_panel, note, ny = text_panel(L, left + pad, bottom + S(18), right - pad, t("restart_note"),
+                                                   15, T.TEXT, T.SUBTLE)
+            ry = ny + S(12)
             caption = L.text(left + pad + S(20), ry + S(19), t("restart_now") + "  ↻", 14, "bold",
                              T.PRIMARY_TEXT, bg=T.PRIMARY, anchor="w")
             rx1 = L.right_edge(caption) + S(20)

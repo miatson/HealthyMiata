@@ -340,8 +340,11 @@ class HealthyMiataApp(ctk.CTk):
         self.summary_dot.pack(side="left", padx=(0, 12))
         self.summary_title = self.text(top_row, t("getting_ready"), size=24, weight="bold")
         self.summary_title.pack(side="left")
-        self.summary_text = self.text(self.summary, "", size=16, color=SECONDARY)
-        self.summary_text.pack(fill="x", padx=(26, 26), pady=(6, 22))
+        # The counts line sits in its own soft panel (as wide as its text, so it never reaches the rating ring).
+        summary_panel = ctk.CTkFrame(self.summary, fg_color=SUBTLE, corner_radius=8, bg_color=CARD)
+        summary_panel.pack(anchor="w", padx=24, pady=(10, 22))
+        self.summary_text = self.text(summary_panel, t("scanning_text"), size=16, color=SECONDARY, bg=SUBTLE)
+        self.summary_text.pack(padx=14, pady=7)
         self.progress = ctk.CTkProgressBar(self.summary, height=4, corner_radius=2,
                                            progress_color=PRIMARY, fg_color=SUBTLE)
         self.progress.set(0)
