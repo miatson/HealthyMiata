@@ -350,25 +350,69 @@ class TabSwitcher(FastFrame):
 # --------------------------------------------------------------------------
 
 class Toast:
-    """A small pill that slides up from the bottom, then disappears."""
+    """A small message near the bottom of the app ("Copied!") that fades in and out.
 
-    def __init__(self, master, font, bg, fg):
-        self.master = master
-        self.label = ctk.CTkLabel(master, text="", font=font, height=42, corner_radius=10,
-                                  fg_color=bg, text_color=fg)
+    It's its own little floating window instead of a widget inside the app: a widget
+    lying on top of a scrolling list disturbs how Windows scrolls it (you'd see a tear
+    line at the message's height)."""
+
+    def __init__(self, app, bg, fg, family="Segoe UI"):
+        self.app, self.bg, self.fg, self.family = app, bg, fg, family
+        self.window = None
+        self.label = None
         self._hide_job = None
+        self._fade_id = 0          # bumps on every fade, so an older fade stops when a newer one starts
+
+    def _create(self):
+        s = _Themed.scaling
+        self.window = tkinter.Toplevel(self.app)
+        self.window.withdraw()
+        self.window.overrideredirect(True)          # no title bar or border
+        self.label = tkinter.Label(self.window, font=(self.family, -round(15 * s), "bold"),
+                                   padx=round(22 * s), pady=round(10 * s), bd=0)
+        self.label.pack()
+        try:   # rounded corners (Windows 11); on older Windows the corners just stay square
+            import ctypes
+            hwnd = ctypes.windll.user32.GetParent(self.window.winfo_id())
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(2)), 4)
+        except Exception:
+            pass
+
+    def _fade(self, start, end, duration_ms, on_done=None):
+        self._fade_id += 1
+        my_id = self._fade_id
+
+        def step(t):
+            if my_id == self._fade_id:
+                self.window.attributes("-alpha", start + (end - start) * t)
+
+        def done():
+            if my_id == self._fade_id and on_done:
+                on_done()
+
+        animate(self.window, duration_ms, step, done)
 
     def show(self, text, duration_ms=2000):
-        self.label.configure(text=f"    {text}    ")
-        self.label.lift()
-        animate(self.label, 220,
-                lambda t: self.label.place(relx=0.5, rely=1.0, y=-12 - 24 * t, anchor="s"))
+        if self.window is None or not self.window.winfo_exists():
+            self._create()
+        self.label.configure(text=text, bg=resolve(self.bg), fg=resolve(self.fg))   # current theme colours
+        self.window.update_idletasks()
+        w, h = self.label.winfo_reqwidth(), self.label.winfo_reqheight()
+        x = self.app.winfo_rootx() + (self.app.winfo_width() - w) // 2
+        y = self.app.winfo_rooty() + self.app.winfo_height() - h - round(40 * _Themed.scaling)
+        self.window.geometry(f"{w}x{h}+{x}+{y}")
+        self.window.transient(self.app)
+        if self.app.attributes("-topmost"):
+            self.window.attributes("-topmost", True)
+        if self.window.state() == "withdrawn":
+            self.window.attributes("-alpha", 0.0)
+            self.window.deiconify()
+        self._fade(float(self.window.attributes("-alpha")), 1.0, 160)
         if self._hide_job:
-            self.master.after_cancel(self._hide_job)
-        self._hide_job = self.master.after(duration_ms, self.hide)
+            self.app.after_cancel(self._hide_job)
+        self._hide_job = self.app.after(duration_ms, self.hide)
 
     def hide(self):
         self._hide_job = None
-        animate(self.label, 200,
-                lambda t: self.label.place(relx=0.5, rely=1.0, y=-36 + 64 * t, anchor="s"),
-                on_done=self.label.place_forget)
+        if self.window is not None and self.window.winfo_exists():
+            self._fade(float(self.window.attributes("-alpha")), 0.0, 200, on_done=self.window.withdraw)
