@@ -4,6 +4,12 @@
 
 Available in **English** and **Polish**.
 
+## Download
+
+Get **`HealthyMiata.exe`** from the [latest release](https://github.com/miatson/HealthyMiata/releases/latest). No installation or Python needed, just double-click it.
+
+> Windows SmartScreen may warn about the unsigned .exe the first time ("More info → Run anyway").
+
 ## What it checks
 
 | Stability | Storage | Windows & security |
@@ -47,8 +53,6 @@ build_exe.bat
 
 The app is created at `dist\HealthyMiata.exe`.
 
-> Windows SmartScreen may warn about the unsigned .exe the first time ("More info → Run anyway").
-
 ## Project structure
 
 | File | What it does |
@@ -67,3 +71,7 @@ The app is created at `dist\HealthyMiata.exe`.
 ## Status
 
 Early version (v0.8), made as a learning project. Feedback and ideas are welcome.
+
+## License
+
+[MIT](LICENSE): free to use, change and share, as long as the copyright notice is kept.
