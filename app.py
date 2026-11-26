@@ -30,6 +30,7 @@ from canvas_list import (CanvasList, CardBlock, DiagnosisBlock, HeadingBlock, La
                          NoteBlock, OverviewBlock, SkeletonBlock, SpecBlock)
 from checks import BAD, INFO, OK, WARN, CheckResult, run_all_checks
 from diagnosis import build_diagnosis, split_steps
+from rating import RatingGauge, health_score, rating_word
 from i18n import LANGUAGES, t, tn
 from specs import collect_specs
 from theme import (BACKGROUND, BORDER, BORDER_STRONG, CARD, FONT_FAMILY, MUTED, PRIMARY, PRIMARY_HOVER,
@@ -39,6 +40,7 @@ from ui_effects import FastFrame, FastLabel, TabSwitcher, Toast, animate, blend,
 
 APP_NAME = "HealthyMiata"
 APP_VERSION = "0.9"
+GITHUB_URL = "https://github.com/miatson"
 
 PAGES = ["Health", "System", "Settings"]
 THEMES = ["System", "Light", "Dark"]
@@ -104,7 +106,7 @@ class HealthyMiataApp(ctk.CTk):
             FastLabel.set_scaling(1.0)
 
         self.title(APP_NAME)
-        self.minsize(780, 640)
+        self.minsize(860, 640)
         self.restore_window_position()
         icon = resource_path(os.path.join("assets", "icon.ico"))
         if os.path.exists(icon):
@@ -126,6 +128,8 @@ class HealthyMiataApp(ctk.CTk):
         self.current_page = None
         self.splash = None
         self.overlay = None             # the cross-fade currently running, if any
+        self.score = None               # the latest HealthyMiata rating (0-100)
+        self.pending_score = None       # shown once the splash has faded (first launch)
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(1, self.start_splash)
@@ -233,7 +237,13 @@ class HealthyMiataApp(ctk.CTk):
 
     def end_splash(self):
         if self.splash and not self.splash.closed:
-            self.splash.finish(on_done=lambda: setattr(self, "splash", None), ready_text=t("ready"))
+            self.splash.finish(on_done=self.splash_gone, ready_text=t("ready"))
+
+    def splash_gone(self):
+        self.splash = None
+        if self.pending_score is not None:          # let the rating count up now that it can be seen
+            self.rating.set_score(self.pending_score)
+            self.pending_score = None
 
     def prepare_hidden_pages(self):
         """Lay out the tabs that aren't showing, so switching to them later is instant.
@@ -311,6 +321,12 @@ class HealthyMiataApp(ctk.CTk):
         footer.pack(side="bottom", fill="x", padx=38, pady=(0, 12))
         self.text(footer, t("footer"), size=13, color=MUTED, bg=BACKGROUND).pack(side="left")
         self.text(footer, f"v{APP_VERSION}", size=13, color=MUTED, bg=BACKGROUND).pack(side="right")
+        # A small, quiet link to the author's GitHub - brightens on hover, opens in the browser.
+        link = self.text(footer, t("github_tooltip"), size=13, color=MUTED, bg=BACKGROUND, cursor="hand2")
+        link.pack(side="right", padx=(0, 16))
+        link.bind("<Enter>", lambda e: link.configure(fg=resolve(TEXT)))
+        link.bind("<Leave>", lambda e: link.configure(fg=resolve(MUTED)))
+        link.bind("<Button-1>", lambda e: self.run_action(GITHUB_URL, "GitHub"))
 
     def build_health_page(self):
         page = FastFrame(self.pages, bg=BACKGROUND)
@@ -329,6 +345,9 @@ class HealthyMiataApp(ctk.CTk):
         self.progress = ctk.CTkProgressBar(self.summary, height=4, corner_radius=2,
                                            progress_color=PRIMARY, fg_color=SUBTLE)
         self.progress.set(0)
+        # The HealthyMiata rating ring, on the right side of the summary card.
+        self.rating = RatingGauge(self.summary, FONT_FAMILY)
+        self.rating.place(relx=1.0, rely=0.5, x=-round(24 * FastLabel.scaling), anchor="e")
 
         self.health_list = CanvasList(page)
         self.health_list.pack(fill="both", expand=True, padx=22, pady=(0, 8))
@@ -459,6 +478,7 @@ class HealthyMiataApp(ctk.CTk):
         self.copy_report_button.configure(state="disabled")
 
         self.health_list.set_blocks([SkeletonBlock(i) for i in range(4)])
+        self.rating.clear()
         self.summary_title.configure(text=t("scanning_title"))
         self.summary_text.configure(text=t("scanning_text"))
         if not self.splash:
@@ -515,6 +535,11 @@ class HealthyMiataApp(ctk.CTk):
                                            time=f"{self.last_scan:%H:%M}", seconds=f"{elapsed:.0f}"))
         self.summary_dot.color = STATUS_STYLE[status]["color"]
         self.summary_dot.configure(fg=self.summary_dot.color)
+        self.score = health_score(results)
+        if self.splash:
+            self.pending_score = self.score             # counts up once the splash has faded
+        else:
+            self.rating.set_score(self.score)
 
         steps, more = split_steps(build_diagnosis(results))
         blocks = [DiagnosisBlock(steps, more)]           # "what to do, in order" comes first
@@ -588,6 +613,8 @@ class HealthyMiataApp(ctk.CTk):
 
     def build_report(self):
         lines = [t("report_title", app=APP_NAME, date=f"{self.last_scan:%Y-%m-%d %H:%M}"), ""]
+        if self.score is not None:
+            lines += [t("rating_report", score=self.score, word=rating_word(self.score)), ""]
         if self.specs:
             lines += [f"{label}: {value}" for label, value in self.specs["summary"]] + [""]
         for r in sorted(self.results, key=lambda r: STATUS_ORDER[r.status]):

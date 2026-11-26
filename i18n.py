@@ -56,7 +56,7 @@ STRINGS = {
         "issues_title": {"one": "{n} issue needs attention", "many": "{n} issues need attention"},
         "warnings_title": {"one": "{n} thing to keep an eye on", "many": "{n} things to keep an eye on"},
         "all_good": "Everything looks good",
-        "counts": "Issues: {issues}  ·  Warnings: {warnings}  ·  OK: {ok}        Scanned at {time} in {seconds} s",
+        "counts": "Issues: {issues}  ·  Warnings: {warnings}  ·  OK: {ok}  ·  Scanned at {time} in {seconds} s",
         "heading_attention": "Needs attention", "heading_good": "Looks good", "heading_other": "Other",
         "status_bad": "Issue", "status_warn": "Warning", "status_ok": "OK", "status_info": "Info",
         "how_to_fix": "How to fix", "show_details": "Show details", "hide_details": "Hide details",
@@ -80,6 +80,13 @@ STRINGS = {
         "restart_note": "Restart HealthyMiata to use the new language.",
         "restart_now": "Restart now",
         "more_settings": "More settings will appear here in future versions.",
+
+        # --- rating
+        "rating_label": "HealthyMiata rating",
+        "rating_excellent": "Excellent", "rating_good": "Good", "rating_fair": "Fair",
+        "rating_poor": "Needs attention",
+        "rating_report": "HealthyMiata rating: {score}% ({word})",
+        "github_tooltip": "github.com/miatson",
 
         # --- diagnosis
         "dx_title": "Diagnosis",
@@ -361,7 +368,7 @@ STRINGS = {
         "warnings_title": {"one": "{n} rzecz do obserwowania", "few": "{n} rzeczy do obserwowania",
                            "many": "{n} rzeczy do obserwowania"},
         "all_good": "Wszystko wygląda dobrze",
-        "counts": "Problemy: {issues}  ·  Ostrzeżenia: {warnings}  ·  OK: {ok}        Skanowanie o {time}, trwało {seconds} s",
+        "counts": "Problemy: {issues}  ·  Ostrzeżenia: {warnings}  ·  OK: {ok}  ·  Skanowanie o {time}, trwało {seconds} s",
         "heading_attention": "Wymaga uwagi", "heading_good": "W porządku", "heading_other": "Inne",
         "status_bad": "Problem", "status_warn": "Ostrzeżenie", "status_ok": "OK", "status_info": "Info",
         "how_to_fix": "Jak to naprawić", "show_details": "Pokaż szczegóły", "hide_details": "Ukryj szczegóły",
@@ -385,6 +392,13 @@ STRINGS = {
         "restart_note": "Uruchom ponownie HealthyMiata, aby użyć nowego języka.",
         "restart_now": "Uruchom ponownie",
         "more_settings": "W kolejnych wersjach pojawią się tu kolejne ustawienia.",
+
+        # --- rating
+        "rating_label": "Ocena HealthyMiata",
+        "rating_excellent": "Świetnie", "rating_good": "Dobrze", "rating_fair": "Przeciętnie",
+        "rating_poor": "Wymaga uwagi",
+        "rating_report": "Ocena HealthyMiata: {score}% ({word})",
+        "github_tooltip": "github.com/miatson",
 
         # --- diagnosis
         "dx_title": "Diagnoza",
