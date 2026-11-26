@@ -1,0 +1,11 @@
+# Built files - recreate them any time with build_exe.bat
+build/
+dist/
+*.spec
+
+# Python's cache
+__pycache__/
+*.pyc
+
+# Preview image made by make_icon.py (the real icon is assets/icon.ico)
+assets/icon_preview.png
