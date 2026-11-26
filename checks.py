@@ -3,7 +3,7 @@ checks.py - the "brain" of HealthyMiata.
 
 Each check function asks Windows for some information (with run_powershell),
 decides how healthy that part of the PC is, and returns a CheckResult.
-The window (app.py) only displays these results.
+The window only displays these results.
 
 Every result has:
   - summary : one plain-language sentence anyone can understand
@@ -11,6 +11,7 @@ Every result has:
   - actions : buttons that open the right Windows tool, e.g. Device Manager
   - details : technical info, hidden behind "Show details" in the window
 
+All texts come from i18n.py, so they appear in the language the user chose.
 Tip: run this file on its own (py checks.py) to see the results as plain text.
 """
 
@@ -20,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import quote_plus
 
+from i18n import t, tn
 from powershell import as_list, run_powershell
 
 # Possible statuses for a check.
@@ -39,17 +41,25 @@ class CheckResult:
     details: list[str] = field(default_factory=list)
 
 
-# Buttons that open Windows tools. The second item is what gets opened:
-# a text is opened like double-clicking it, a list is run as a program + arguments.
-DEVICE_MANAGER = ("Open Device Manager", "devmgmt.msc")
-STORAGE_SETTINGS = ("Open Storage settings", "ms-settings:storagesense")
-TASK_MANAGER = ("Open Task Manager", "taskmgr.exe")
-WINDOWS_UPDATE = ("Open Windows Update", "ms-settings:windowsupdate")
-WINDOWS_SECURITY = ("Open Windows Security", "windowsdefender:")
-STARTUP_APPS = ("Open Startup apps", "ms-settings:startupapps")
-RELIABILITY = ("Open Reliability history", ["perfmon.exe", "/rel"])
-EVENT_VIEWER = ("Open Event Viewer", "eventvwr.msc")
-MEMORY_TEST = ("Open Memory Diagnostic", "mdsched.exe")
+# What each button opens: a text is opened like double-clicking it,
+# a list is run as a program + arguments.
+ACTION_TARGETS = {
+    "device_manager": "devmgmt.msc",
+    "storage": "ms-settings:storagesense",
+    "task_manager": "taskmgr.exe",
+    "windows_update": "ms-settings:windowsupdate",
+    "security": "windowsdefender:",
+    "startup": "ms-settings:startupapps",
+    "reliability": ["perfmon.exe", "/rel"],
+    "event_viewer": "eventvwr.msc",
+    "memory_test": "mdsched.exe",
+}
+
+
+def action(name):
+    """A button: (translated text, what it opens)."""
+    return (t("act_" + name), ACTION_TARGETS[name])
+
 
 # How long without new errors before we treat a problem as "probably stopped".
 QUIET_HOURS = 3
@@ -68,25 +78,21 @@ def hours_since(time_text: str) -> float:
 
 
 def short_time(time_text: str) -> str:
-    """'2026-11-26 12:07' -> '12:07' if it's today, otherwise '24 Nov 12:07'."""
+    """'2026-11-26 12:07' -> '12:07' if it's today, otherwise '24.11 12:07'."""
     moment = datetime.strptime(time_text, "%Y-%m-%d %H:%M")
-    return f"{moment:%H:%M}" if moment.date() == datetime.now().date() else f"{moment:%d %b %H:%M}"
-
-
-def plural(n: int, word: str) -> str:
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+    return f"{moment:%H:%M}" if moment.date() == datetime.now().date() else f"{moment:%d.%m %H:%M}"
 
 
 def gpu_software(info: dict) -> str:
     """The name of the graphics control app for this GPU brand."""
     name = info.get("gpu", "").lower()
     if any(word in name for word in ("nvidia", "geforce", "rtx", "gtx")):
-        return "the NVIDIA App"
+        return "NVIDIA App"
     if any(word in name for word in ("amd", "radeon")):
         return "AMD Software: Adrenalin Edition"
     if "intel" in name:
         return "Intel Graphics Software"
-    return "your graphics software"
+    return t("gpu_software_fallback")
 
 
 def bios_flash_tool(info: dict) -> str:
@@ -95,8 +101,8 @@ def bios_flash_tool(info: dict) -> str:
     for brand, tool in (("gigabyte", "Q-Flash"), ("asus", "EZ Flash"),
                         ("micro-star", "M-Flash"), ("msi", "M-Flash"), ("asrock", "Instant Flash")):
         if brand in board:
-            return f"the BIOS's built-in {tool} tool"
-    return "the BIOS's built-in update tool"
+            return t("bios_tool", tool=tool)
+    return t("bios_tool_generic")
 
 
 # --------------------------------------------------------------------------
@@ -136,23 +142,16 @@ def check_unexpected_restarts(info: dict) -> CheckResult:
 $ev = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-Power'; Id=41; StartTime=(Get-Date).AddDays(-7)} -ErrorAction SilentlyContinue
 ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object { $_.TimeCreated.ToString('yyyy-MM-dd HH:mm') })
 """))
-    title = "Unexpected restarts"
+    title = t("t_restarts")
     if not times:
-        return CheckResult(title, OK, "Your PC hasn't frozen or lost power in the last 7 days.")
+        return CheckResult(title, OK, t("restarts_ok"))
     count = len(times)
-    board = info.get("boardModel") or "motherboard"
+    board = info.get("boardModel") or t("board_fallback")
     return CheckResult(
-        title, WARN if count <= 2 else BAD,
-        f"Your PC froze or lost power and had to be restarted {plural(count, 'time')} in the last 7 days.",
-        fix=[
-            "Save your work often until this is solved.",
-            f"Update the BIOS for your {board} from the manufacturer's support website.",
-            "If it keeps happening, turn off EXPO/XMP (memory overclocking) in the BIOS "
-            "to test whether your RAM is the cause.",
-            "Make sure the graphics card is powered by two separate cables from the power supply.",
-        ],
-        actions=[RELIABILITY],
-        details=[f"Kernel-Power event 41 at {t}" for t in times[:10]],
+        title, WARN if count <= 2 else BAD, tn("restarts_bad", count),
+        fix=[t("fix_save_work"), t("fix_update_bios_board", board=board), t("fix_expo"), t("fix_psu_cables")],
+        actions=[action("reliability")],
+        details=[t("restarts_detail", time=x) for x in times[:10]],
     )
 
 
@@ -163,24 +162,18 @@ $ev = Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-
 ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object {
     [pscustomobject]@{
         time = $_.TimeCreated.ToString('yyyy-MM-dd HH:mm')
-        code = $(if ($_.Message -match '0x[0-9a-fA-F]{8}') { $matches[0] } else { 'unknown' })
+        code = $(if ($_.Message -match '0x[0-9a-fA-F]{8}') { $matches[0] } else { '?' })
     }
 })
 """))
-    title = "Blue screens"
+    title = t("t_bsod")
     if not crashes:
-        return CheckResult(title, OK, "No blue-screen crashes in the last 30 days.")
+        return CheckResult(title, OK, t("bsod_ok"))
     return CheckResult(
-        title, WARN if len(crashes) == 1 else BAD,
-        f"Windows crashed with a blue screen {plural(len(crashes), 'time')} in the last 30 days.",
-        fix=[
-            "Open 'Show details' and note the stop code.",
-            "Search that code online together with your graphics card and processor model.",
-            "Install the latest graphics and chipset drivers.",
-            "Run Windows Update.",
-        ],
-        actions=[RELIABILITY, WINDOWS_UPDATE],
-        details=[f"{c['time']}  —  stop code {c['code']}" for c in crashes[:10]],
+        title, WARN if len(crashes) == 1 else BAD, tn("bsod_bad", len(crashes)),
+        fix=[t("fix_note_code"), t("fix_search_code"), t("fix_drivers"), t("fix_run_update")],
+        actions=[action("reliability"), action("windows_update")],
+        details=[t("bsod_detail", time=c["time"], code=c["code"]) for c in crashes[:10]],
     )
 
 
@@ -197,29 +190,17 @@ ConvertTo-Json -Compress -InputObject @($ev | Select-Object -First 50 | ForEach-
     }
 })
 """))
-    title = "Hardware errors"
+    title = t("t_hardware")
     if not events:
-        return CheckResult(title, OK, "Your processor, memory and expansion cards report no errors (last 30 days).")
+        return CheckResult(title, OK, t("hw_ok"))
     serious = [e for e in events if e["level"] <= 2]
     return CheckResult(
         title, BAD if serious else WARN,
-        f"Your hardware reported {plural(len(events), 'error')} in the last 30 days"
-        + (", including serious ones." if serious else " (corrected automatically, but a sign of instability)."),
-        fix=[
-            "Reset any CPU, memory (EXPO/XMP) or graphics overclock to default.",
-            "Update the BIOS.",
-            "If the details mention PCI Express, turn off and unplug the PC, then reseat the graphics card firmly.",
-            "If errors continue, test your RAM with Windows Memory Diagnostic.",
-        ],
-        actions=[MEMORY_TEST, EVENT_VIEWER],
+        tn("hw_bad", len(events)) + (t("hw_serious") if serious else t("hw_corrected")),
+        fix=[t("fix_reset_oc"), t("fix_update_bios"), t("fix_reseat_gpu"), t("fix_test_ram")],
+        actions=[action("memory_test"), action("event_viewer")],
         details=[f"{e['time']}  —  WHEA {e['id']}  —  {e['text'][:110]}" for e in events[:10]],
     )
-
-
-GPU_CODE_NAMES = {
-    "141": "GPU stopped responding and was reset",
-    "117": "display driver timed out and was restarted",
-}
 
 
 def check_gpu_hangs(info: dict) -> CheckResult:
@@ -239,43 +220,34 @@ ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object {
     }
 })
 """))
-    title = "Graphics driver"
+    title = t("t_gpu")
     # Skip reports whose real hang time is older than 24 hours (sent late in a batch).
     reports = [r for r in reports if not r["time"] or hours_since(r["time"]) <= 24]
     if not reports:
-        return CheckResult(title, OK, "The graphics driver has been running smoothly for the last 24 hours.")
+        return CheckResult(title, OK, t("gpu_ok"))
 
     count = len(reports)
     real_times = [r["time"] for r in reports if r["time"]]
     # Prefer the real hang time; fall back to the logged time if no report has one.
     last = max(real_times) if real_times else max(r["logged"] for r in reports)
     quiet_for = hours_since(last)
-    details = [f"Last hang: {last}"]
+    details = [t("gpu_last", time=last)]
     for code, n in Counter(r["code"] for r in reports).most_common():
-        meaning = GPU_CODE_NAMES.get(code.lower(), "graphics diagnostic report")
+        meaning = t("gpu_" + code.lower()) if code.lower() in ("141", "117") else t("gpu_other")
         details.append(f"{n}×  LiveKernelEvent {code}  —  {meaning}")
 
     if quiet_for >= QUIET_HOURS:
         return CheckResult(
-            title, WARN,
-            f"The graphics driver got stuck {plural(count, 'time')} earlier, but not in the last "
-            f"{quiet_for:.0f} hours, so the problem may already be fixed.",
-            fix=[
-                "If you fixed something recently, no action is needed. This card turns green within 24 hours.",
-                "If your screen starts freezing again, scan again and check the 'Device errors' card.",
-            ],
+            title, WARN, tn("gpu_quiet", count, hours=f"{quiet_for:.0f}"),
+            fix=[t("fix_quiet_gpu"), t("fix_freezing_again")],
             details=details,
         )
+    software = gpu_software(info)
     return CheckResult(
-        title, WARN if count < 10 else BAD,
-        f"The graphics driver got stuck {plural(count, 'time')} in the last 24 hours "
-        f"(most recently at {short_time(last)}). This causes freezes and black screens.",
-        fix=[
-            "Check the 'Device errors' card first. A different faulty device can make the graphics card look stuck.",
-            f"Open {gpu_software(info)} and reset any overclock or undervolt to default.",
-            f"Reinstall the latest graphics driver using {gpu_software(info)}.",
-        ],
-        actions=[RELIABILITY],
+        title, WARN if count < 10 else BAD, tn("gpu_bad", count, time=short_time(last)),
+        fix=[t("fix_check_device_errors"), t("fix_reset_gpu_oc", software=software),
+             t("fix_reinstall_gpu", software=software)],
+        actions=[action("reliability")],
         details=details,
     )
 
@@ -299,48 +271,31 @@ ConvertTo-Json -Compress -InputObject @($top | ForEach-Object {
 })
 """))
     groups = [g for g in groups if g["source"] not in HARMLESS_SOURCES][:5]
-    title = "Device errors"
-    details = [f"{g['count']}×  {g['source']}  (last {short_time(g['last'])})  —  {g['sample'][:100]}"
-               for g in groups]
+    title = t("t_device_errors")
+    details = [t("dev_detail", count=g["count"], source=g["source"], last=t("last"), time=short_time(g["last"]),
+                 sample=g["sample"][:100]) for g in groups]
 
     if not groups or groups[0]["count"] < 50:
-        return CheckResult(title, OK, "None of your devices are reporting repeated errors.", details=details)
+        return CheckResult(title, OK, t("dev_ok"), details=details)
 
     worst = groups[0]
     quiet_for = hours_since(worst["last"])
-    fix = [
-        "Open Device Manager.",
-        "Find the device named in 'Show details' (it may have a yellow warning sign).",
-        "Update its driver from the manufacturer's website.",
-        "If you don't use the device (for example an unplugged network port), "
-        "right-click it → Disable device.",
-    ]
     if quiet_for >= QUIET_HOURS:
         return CheckResult(
-            title, WARN,
-            f"A device reported {worst['count']} errors earlier, but none in the last "
-            f"{quiet_for:.0f} hours, so it may already be fixed.",
-            fix=["If you fixed or disabled a device recently, no action is needed. "
-                 "This card turns green within 24 hours."],
-            actions=[DEVICE_MANAGER],
-            details=details,
+            title, WARN, tn("dev_quiet", worst["count"], hours=f"{quiet_for:.0f}"),
+            fix=[t("fix_quiet_device")], actions=[action("device_manager")], details=details,
         )
     return CheckResult(
-        title, BAD if worst["count"] >= 200 else WARN,
-        f"A device is reporting errors over and over ({worst['count']} in 24 hours). "
-        "This can cause stutters and audio glitches.",
-        fix=fix, actions=[DEVICE_MANAGER], details=details,
+        title, BAD if worst["count"] >= 200 else WARN, t("dev_bad", count=worst["count"]),
+        fix=[t("fix_open_devmgr"), t("fix_find_device"), t("fix_update_driver"), t("fix_disable_device")],
+        actions=[action("device_manager")], details=details,
     )
 
 
-# Device Manager error codes, in plain words.
-DEVICE_CODES = {
-    1: "isn't set up correctly", 3: "has a broken driver", 10: "can't start",
-    12: "doesn't have enough resources", 14: "needs a restart", 18: "needs its driver reinstalled",
-    19: "has broken settings", 28: "has no driver installed", 31: "isn't working properly",
-    39: "has a missing or damaged driver", 43: "was stopped because it reported problems",
-    52: "has an unsigned driver",
-}
+def device_problem(code):
+    """A Device Manager error code in plain words."""
+    known = {1, 3, 10, 12, 14, 18, 19, 28, 31, 39, 43, 52}
+    return t(f"code_{code}") if code in known else t("code_other")
 
 
 def check_problem_devices() -> CheckResult:
@@ -354,26 +309,18 @@ ConvertTo-Json -Compress -InputObject @($devs | ForEach-Object {
     devices = [d for d in devices if d["code"] != 45]          # 45 = unplugged, that's fine
     disabled = [d for d in devices if d["code"] == 22]         # 22 = turned off on purpose
     broken = [d for d in devices if d["code"] != 22]
-    title = "Problem devices"
-    details = [f"{d['name']}  —  {DEVICE_CODES.get(d['code'], 'has a problem')} (code {d['code']})" for d in broken]
-    details += [f"{d['name']}  —  disabled (code 22)" for d in disabled]
+    title = t("t_problem_devices")
+    details = [t("pd_detail", name=d["name"], problem=device_problem(d["code"]), code=d["code"]) for d in broken]
+    details += [t("pd_disabled", name=d["name"]) for d in disabled]
 
     if not broken:
-        summary = "All your devices are working."
-        if disabled:
-            summary += f" {plural(len(disabled), 'device')} turned off on purpose."
+        summary = t("pd_ok") + (tn("pd_ok_disabled", len(disabled)) if disabled else "")
         return CheckResult(title, OK, summary, details=details)
     first = broken[0]
     return CheckResult(
-        title, BAD,
-        f"{plural(len(broken), 'device')} {'is' if len(broken) == 1 else 'are'} not working. "
-        f"For example, '{first['name']}' {DEVICE_CODES.get(first['code'], 'has a problem')}.",
-        fix=[
-            "Open Device Manager and find the device with a yellow warning sign.",
-            "Right-click it → Update driver, or install the driver from the manufacturer's website.",
-            "If that doesn't help, right-click → Uninstall device, then restart the PC so Windows reinstalls it.",
-        ],
-        actions=[DEVICE_MANAGER],
+        title, BAD, tn("pd_bad", len(broken), name=first["name"], problem=device_problem(first["code"])),
+        fix=[t("fix_find_yellow"), t("fix_update_driver_menu"), t("fix_uninstall_device")],
+        actions=[action("device_manager")],
         details=details,
     )
 
@@ -384,28 +331,21 @@ def check_app_crashes() -> CheckResult:
 $ev = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1002; StartTime=(Get-Date).AddDays(-7)} -ErrorAction SilentlyContinue |
       Where-Object { $_.ProviderName -in 'Application Error', 'Application Hang' }
 ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object {
-    [pscustomobject]@{ app = [string]$_.Properties[0].Value; kind = $(if ($_.Id -eq 1000) { 'crash' } else { 'freeze' }) }
+    [pscustomobject]@{ app = [string]$_.Properties[0].Value }
 })
 """))
-    title = "App crashes"
+    title = t("t_crashes")
     if not events:
-        return CheckResult(title, OK, "No programs crashed in the last 7 days.")
+        return CheckResult(title, OK, t("crash_ok"))
     counts = Counter(e["app"] for e in events)
     top_app, top_count = counts.most_common(1)[0]
     details = [f"{n}×  {app}" for app, n in counts.most_common(8)]
     if top_count < 3:
-        return CheckResult(title, OK,
-                           f"Only {plural(len(events), 'program crash')} this week, which is normal.",
-                           details=details)
+        return CheckResult(title, OK, tn("crash_few", len(events)), details=details)
     return CheckResult(
-        title, WARN,
-        f"'{top_app}' crashed or froze {plural(top_count, 'time')} in the last 7 days.",
-        fix=[
-            f"Update {top_app}, or reinstall it if updating doesn't help.",
-            "If it's a game, also check the 'Graphics driver' card.",
-            "Reliability history shows exactly when each crash happened.",
-        ],
-        actions=[RELIABILITY],
+        title, WARN, tn("crash_bad", top_count, app=top_app),
+        fix=[t("fix_update_app", app=top_app), t("fix_game_gpu"), t("fix_reliability")],
+        actions=[action("reliability")],
         details=details,
     )
 
@@ -414,6 +354,10 @@ ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object {
 # Storage checks
 # --------------------------------------------------------------------------
 
+def disk_health_word(health):
+    return t("health_" + health) if health in ("Healthy", "Warning", "Unhealthy") else health
+
+
 def check_disk_health() -> CheckResult:
     disks = as_list(run_powershell(r"""
 ConvertTo-Json -Compress -InputObject @(Get-PhysicalDisk | ForEach-Object {
@@ -421,21 +365,17 @@ ConvertTo-Json -Compress -InputObject @(Get-PhysicalDisk | ForEach-Object {
                        sizeGB = [math]::Round($_.Size / 1GB, 0) }
 })
 """))
-    title = "Disk health"
-    details = [f"{d['name']}  ({d['type']}, {d['sizeGB']} GB)  —  {d['health']}" for d in disks]
+    title = t("t_disk_health")
+    details = [t("disk_detail", name=d["name"], type=d["type"], size=d["sizeGB"], health=disk_health_word(d["health"]))
+               for d in disks]
     unhealthy = [d for d in disks if d["health"] != "Healthy"]
     if unhealthy:
         return CheckResult(
-            title, BAD,
-            f"{plural(len(unhealthy), 'drive')} report a hardware problem and could fail.",
-            fix=[
-                "Back up your important files right away (external drive or cloud).",
-                "Check the drive with its manufacturer's tool (for example Kingston SSD Manager).",
-                "Plan to replace the drive.",
-            ],
+            title, BAD, tn("disk_bad", len(unhealthy)),
+            fix=[t("fix_backup_now"), t("fix_disk_tool_example"), t("fix_replace_disk")],
             details=details,
         )
-    return CheckResult(title, OK, f"All {len(disks)} drives are healthy.", details=details)
+    return CheckResult(title, OK, tn("disk_ok", len(disks)), details=details)
 
 
 DISK_SOURCES = ["disk", "Ntfs", "Microsoft-Windows-Ntfs", "stornvme", "storahci", "iaStorAC", "iaStorAVC"]
@@ -458,23 +398,18 @@ ConvertTo-Json -Compress -InputObject @($ev | Group-Object ProviderName, Id | Fo
     }}
 }})
 """))
-    title = "Disk errors"
+    title = t("t_disk_errors")
     if not groups:
-        return CheckResult(title, OK, "No read or write errors on your drives in the last 30 days.")
+        return CheckResult(title, OK, t("derr_ok"))
     total = sum(g["count"] for g in groups)
     # disk 7 = bad block, disk 51 = paging error, Ntfs 55 = file system corruption
     serious = any((g["source"] == "disk" and g["id"] in (7, 51)) or g["id"] == 55 for g in groups)
     return CheckResult(
-        title, BAD if serious else WARN,
-        f"Your drives logged {plural(total, 'storage error')} in the last 30 days.",
-        fix=[
-            "Back up your important files.",
-            "Check the drive with its manufacturer's tool.",
-            "For SATA drives, check that the data and power cables are firmly connected.",
-        ],
-        actions=[EVENT_VIEWER],
-        details=[f"{g['count']}×  {g['source']} {g['id']}  (last {short_time(g['last'])})  —  {g['sample'][:90]}"
-                 for g in groups[:8]],
+        title, BAD if serious else WARN, tn("derr_bad", total),
+        fix=[t("fix_backup"), t("fix_disk_tool"), t("fix_sata_cables")],
+        actions=[action("event_viewer")],
+        details=[t("derr_detail", count=g["count"], source=g["source"], id=g["id"], last=t("last"),
+                   time=short_time(g["last"]), sample=g["sample"][:90]) for g in groups[:8]],
     )
 
 
@@ -486,13 +421,14 @@ ConvertTo-Json -Compress -InputObject @(Get-Volume | Where-Object { $_.DriveLett
                        freeGB = [math]::Round($_.SizeRemaining / 1GB, 1) }
 })
 """))
-    title = "Storage space"
+    title = t("t_storage")
     status = OK
     fullest = None
     details = []
     for v in volumes:
         percent = v["freeGB"] / v["sizeGB"] * 100 if v["sizeGB"] else 0
-        details.append(f"{v['letter']}:  {v['freeGB']} GB free of {v['sizeGB']} GB ({percent:.0f}%)")
+        details.append(t("space_detail", letter=v["letter"], free=v["freeGB"], size=v["sizeGB"],
+                         percent=f"{percent:.0f}"))
         # Red: under 15 GB left. Yellow: under 50 GB, or under 10% of the drive.
         if v["freeGB"] < 15:
             level = BAD
@@ -504,17 +440,12 @@ ConvertTo-Json -Compress -InputObject @(Get-Volume | Where-Object { $_.DriveLett
             status, fullest = level, (v, percent)
 
     if status == OK:
-        return CheckResult(title, OK, "All drives have plenty of free space.", details=details)
+        return CheckResult(title, OK, t("space_ok"), details=details)
     v, percent = fullest
     return CheckResult(
-        title, status,
-        f"Drive {v['letter']}: is getting full: {v['freeGB']} GB left ({percent:.0f}%).",
-        fix=[
-            "Open Storage settings and use 'Cleanup recommendations'.",
-            "Uninstall games and programs you no longer use.",
-            "Empty the Recycle Bin.",
-        ],
-        actions=[STORAGE_SETTINGS],
+        title, status, t("space_bad", letter=v["letter"], free=v["freeGB"], percent=f"{percent:.0f}"),
+        fix=[t("fix_storage_cleanup"), t("fix_uninstall_unused"), t("fix_recycle_bin")],
+        actions=[action("storage")],
         details=details,
     )
 
@@ -534,24 +465,20 @@ $pending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component
     pending  = [bool]$pending
 } | ConvertTo-Json -Compress
 """)
-    title = "Windows Update"
-    details = [f"Last installed update: {data['lastId'] or 'unknown'} on {data['lastDate'] or 'unknown date'}",
-               f"Restart pending: {'yes' if data['pending'] else 'no'}"]
+    title = t("t_update")
+    details = [t("upd_last", id=data["lastId"] or t("unknown"), date=data["lastDate"] or t("unknown")),
+               t("upd_pending_detail", answer=t("yes") if data["pending"] else t("no"))]
     age = days_since(data["lastDate"]) if data["lastDate"] else None
 
     if data["pending"]:
-        return CheckResult(title, WARN, "Updates are installed but waiting for a restart to finish.",
-                           fix=["Save your work and restart your PC."], actions=[WINDOWS_UPDATE], details=details)
+        return CheckResult(title, WARN, t("upd_pending"), fix=[t("fix_restart_save")],
+                           actions=[action("windows_update")], details=details)
     if age is not None and age > 60:
-        return CheckResult(
-            title, BAD if age > 120 else WARN,
-            f"Windows hasn't installed an update in {age} days. You may be missing security fixes.",
-            fix=["Open Windows Update and click 'Check for updates'.",
-                 "If updates keep failing, run the Windows Update troubleshooter "
-                 "(Settings → System → Troubleshoot)."],
-            actions=[WINDOWS_UPDATE], details=details)
-    when = f"{age} days ago" if age is not None else "recently"
-    return CheckResult(title, OK, f"Windows is up to date (last update installed {when}).", details=details)
+        return CheckResult(title, BAD if age > 120 else WARN, t("upd_old", days=age),
+                           fix=[t("fix_check_updates"), t("fix_update_troubleshooter")],
+                           actions=[action("windows_update")], details=details)
+    when = tn("days_ago", age) if age is not None else t("recently")
+    return CheckResult(title, OK, t("upd_ok", when=when), details=details)
 
 
 def check_security() -> CheckResult:
@@ -564,7 +491,7 @@ $fw = @(Get-NetFirewallProfile -ErrorAction SilentlyContinue | ForEach-Object {
 })
 ConvertTo-Json -Compress -Depth 3 -InputObject ([pscustomobject]@{ av = $av; fw = $fw })
 """)
-    title = "Antivirus & firewall"
+    title = t("t_security")
     antiviruses = as_list(data.get("av"))
     profiles = as_list(data.get("fw"))
 
@@ -573,26 +500,28 @@ ConvertTo-Json -Compress -Depth 3 -InputObject ([pscustomobject]@{ av = $av; fw 
     def is_on(state): return ((state >> 8) & 0xFF) in (0x10, 0x11)
     def is_current(state): return (state & 0xFF) == 0x00
 
+    def profile_name(name):
+        return t("profile_" + name) if name in ("Domain", "Private", "Public") else name
+
     active = [a for a in antiviruses if is_on(a["state"])]
-    details = [f"{a['name']}  —  {'on' if is_on(a['state']) else 'off'}, "
-               f"definitions {'up to date' if is_current(a['state']) else 'out of date'}" for a in antiviruses]
-    details += [f"Firewall ({p['name']} networks): {'on' if p['enabled'] else 'off'}" for p in profiles]
+    details = [t("av_detail", name=a["name"], state=t("on") if is_on(a["state"]) else t("off"),
+                 defs=t("defs_current") if is_current(a["state"]) else t("defs_old")) for a in antiviruses]
+    details += [t("fw_detail", profile=profile_name(p["name"]), state=t("fw_on") if p["enabled"] else t("fw_off_state"))
+                for p in profiles]
     firewall_off = [p["name"] for p in profiles if not p["enabled"] and p["name"] in ("Private", "Public")]
 
     if antiviruses and not active:
-        return CheckResult(title, BAD, "No antivirus is turned on. Your PC is unprotected.",
-                           fix=["Open Windows Security → Virus & threat protection and turn on real-time protection."],
-                           actions=[WINDOWS_SECURITY], details=details)
+        return CheckResult(title, BAD, t("av_none"), fix=[t("fix_av_on")],
+                           actions=[action("security")], details=details)
     if any(not is_current(a["state"]) for a in active):
-        return CheckResult(title, WARN, f"{active[0]['name']} is on, but its virus definitions are out of date.",
-                           fix=["Open Windows Security → Virus & threat protection → Protection updates."],
-                           actions=[WINDOWS_SECURITY], details=details)
+        return CheckResult(title, WARN, t("av_old", name=active[0]["name"]), fix=[t("fix_av_update")],
+                           actions=[action("security")], details=details)
     if firewall_off:
-        return CheckResult(title, WARN, f"The firewall is off for {' and '.join(firewall_off)} networks.",
-                           fix=["Open Windows Security → Firewall & network protection and turn it on."],
-                           actions=[WINDOWS_SECURITY], details=details)
-    name = active[0]["name"] if active else "Your antivirus"
-    return CheckResult(title, OK, f"Protected by {name}. Firewall is on.", details=details)
+        names = t("and").join(profile_name(n) for n in firewall_off)
+        return CheckResult(title, WARN, t("fw_off", profiles=names), fix=[t("fix_fw_on")],
+                           actions=[action("security")], details=details)
+    name = active[0]["name"] if active else t("av_fallback")
+    return CheckResult(title, OK, t("sec_ok", name=name), details=details)
 
 
 def check_startup_programs() -> CheckResult:
@@ -600,17 +529,14 @@ def check_startup_programs() -> CheckResult:
 ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue |
     ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
 """))
-    title = "Startup programs"
+    title = t("t_startup")
     details = names[:25]
     if len(names) > 12:
-        return CheckResult(
-            title, WARN,
-            f"{len(names)} programs are set to start with Windows. This slows down booting.",
-            fix=["Open Startup apps and turn off the ones you don't need right away (launchers, updaters, chat apps).",
-                 "Leave your antivirus and audio/graphics drivers on."],
-            actions=[STARTUP_APPS], details=details)
-    return CheckResult(title, OK, f"{plural(len(names), 'program')} start with Windows. That's a reasonable amount.",
-                       actions=[STARTUP_APPS] if names else [], details=details)
+        return CheckResult(title, WARN, tn("startup_bad", len(names)),
+                           fix=[t("fix_startup_off"), t("fix_startup_keep")],
+                           actions=[action("startup")], details=details)
+    return CheckResult(title, OK, tn("startup_ok", len(names)),
+                       actions=[action("startup")] if names else [], details=details)
 
 
 # --------------------------------------------------------------------------
@@ -620,58 +546,48 @@ ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_StartupCommand -Er
 def check_memory(info: dict) -> CheckResult:
     used = info["totalGB"] - info["freeGB"]
     percent = used / info["totalGB"] * 100
-    title = "Memory usage"
-    summary = f"{used:.1f} GB of {info['totalGB']} GB in use ({percent:.0f}%)."
+    title = t("t_memory")
+    summary = t("mem_summary", used=f"{used:.1f}", total=info["totalGB"], percent=f"{percent:.0f}")
     if percent < 80:
         return CheckResult(title, OK, summary)
-    return CheckResult(
-        title, BAD if percent >= 90 else WARN, summary + " Your PC may feel slow.",
-        fix=["Open Task Manager and click the 'Memory' column to sort.",
-             "Close programs you aren't using, especially browsers with many tabs."],
-        actions=[TASK_MANAGER],
-    )
+    return CheckResult(title, BAD if percent >= 90 else WARN, summary + t("mem_slow"),
+                       fix=[t("fix_task_manager"), t("fix_close_programs")], actions=[action("task_manager")])
 
 
 def check_uptime(info: dict) -> CheckResult:
     hours = info["uptimeHours"]
-    text = f"{hours:.0f} hours" if hours < 48 else f"{hours / 24:.0f} days"
+    title = t("t_uptime")
     if hours > 24 * 7:
-        return CheckResult(
-            "Uptime", WARN, f"Your PC hasn't been restarted in {text}.",
-            fix=["Restart your PC (Start → Power → Restart). This clears memory and finishes pending updates."],
-        )
-    return CheckResult("Uptime", OK, f"Last restarted {text} ago.")
+        return CheckResult(title, WARN, t("uptime_bad", days=round(hours / 24)), fix=[t("fix_restart")])
+    if hours < 48:
+        return CheckResult(title, OK, tn("uptime_hours", round(hours)))
+    return CheckResult(title, OK, tn("uptime_days", round(hours / 24)))
 
 
 def check_bios_and_drivers(info: dict) -> CheckResult:
-    title = "BIOS & drivers"
+    title = t("t_bios")
     details = [
-        f"Graphics driver: {info['gpuDriver']}  ({info['gpuDriverDate']})",
-        f"Motherboard: {info['board']}",
-        f"BIOS: {info['bios']}  ({info['biosDate']})",
+        t("bios_gpu_detail", version=info["gpuDriver"], date=info["gpuDriverDate"]),
+        t("bios_board_detail", board=info["board"]),
+        t("bios_detail", version=info["bios"], date=info["biosDate"]),
     ]
     bios_old = bool(info["biosDate"]) and days_since(info["biosDate"]) > 365
     gpu_old = bool(info["gpuDriverDate"]) and days_since(info["gpuDriverDate"]) > 180
 
     if not bios_old and not gpu_old:
-        return CheckResult(title, OK, "Your BIOS and graphics driver are reasonably up to date.", details=details)
+        return CheckResult(title, OK, t("bios_ok"), details=details)
     problems, fix, actions = [], [], []
     if bios_old:
-        years = days_since(info["biosDate"]) / 365
-        problems.append(f"your BIOS is {years:.0f}+ year{'s' if years >= 2 else ''} old")
-        fix += [
-            f"Download the newest BIOS for the {info['boardModel']} from the manufacturer's support page. "
-            "Make sure the model name matches exactly.",
-            f"Install it using {bios_flash_tool(info)}.",
-            "Don't turn off the PC while the BIOS is updating.",
-        ]
+        problems.append(tn("bios_old", days_since(info["biosDate"]) // 365))
+        fix += [t("fix_bios_download", model=info["boardModel"]), t("fix_bios_install", tool=bios_flash_tool(info)),
+                t("fix_bios_power")]
         search = quote_plus(f"{info['board']} BIOS download")
-        actions.append(("Find BIOS download", f"https://www.google.com/search?q={search}"))
+        actions.append((t("act_bios_search"), f"https://www.google.com/search?q={search}"))
     if gpu_old:
-        problems.append("your graphics driver is over 6 months old")
-        fix.append(f"Update the graphics driver using {gpu_software(info)}.")
-    sentence = " and ".join(problems)
-    summary = sentence[0].upper() + sentence[1:] + ". Updates often fix crashes and freezes."
+        problems.append(t("gpu_driver_old"))
+        fix.append(t("fix_gpu_driver_update", software=gpu_software(info)))
+    sentence = t("and").join(problems)
+    summary = sentence[0].upper() + sentence[1:] + t("bios_suffix")
     return CheckResult(title, WARN, summary, fix=fix, actions=actions, details=details)
 
 
@@ -690,43 +606,46 @@ def run_all_checks(on_progress=None) -> list[CheckResult]:
     except Exception:
         info = {}       # checks that need it will show "couldn't run" instead of crashing
     checks = [
-        ("Unexpected restarts", lambda: check_unexpected_restarts(info)),
-        ("Blue screens", check_blue_screens),
-        ("Hardware errors", check_hardware_errors),
-        ("Graphics driver", lambda: check_gpu_hangs(info)),
-        ("Device errors", check_device_errors),
-        ("Problem devices", check_problem_devices),
-        ("Disk health", check_disk_health),
-        ("Disk errors", check_disk_errors),
-        ("Storage space", check_free_space),
-        ("App crashes", check_app_crashes),
-        ("Windows Update", check_windows_update),
-        ("Antivirus & firewall", check_security),
-        ("Startup programs", check_startup_programs),
-        ("Memory usage", lambda: check_memory(info)),
-        ("Uptime", lambda: check_uptime(info)),
-        ("BIOS & drivers", lambda: check_bios_and_drivers(info)),
+        ("t_restarts", lambda: check_unexpected_restarts(info)),
+        ("t_bsod", check_blue_screens),
+        ("t_hardware", check_hardware_errors),
+        ("t_gpu", lambda: check_gpu_hangs(info)),
+        ("t_device_errors", check_device_errors),
+        ("t_problem_devices", check_problem_devices),
+        ("t_disk_health", check_disk_health),
+        ("t_disk_errors", check_disk_errors),
+        ("t_storage", check_free_space),
+        ("t_crashes", check_app_crashes),
+        ("t_update", check_windows_update),
+        ("t_security", check_security),
+        ("t_startup", check_startup_programs),
+        ("t_memory", lambda: check_memory(info)),
+        ("t_uptime", lambda: check_uptime(info)),
+        ("t_bios", lambda: check_bios_and_drivers(info)),
     ]
 
-    def safe_run(name, check):
+    def safe_run(title_key, check):
         try:
             return check()
         except Exception as error:      # one broken check shouldn't stop the rest
-            return CheckResult(name, INFO, "This check couldn't run.", details=[str(error)])
+            return CheckResult(t(title_key), INFO, t("check_failed"), details=[str(error)])
 
     results = [None] * len(checks)
     with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = {pool.submit(safe_run, name, check): i for i, (name, check) in enumerate(checks)}
+        futures = {pool.submit(safe_run, key, check): i for i, (key, check) in enumerate(checks)}
         for done, future in enumerate(as_completed(futures), start=1):
             i = futures[future]
             results[i] = future.result()
             if on_progress:
-                on_progress(done, len(checks), f"Checked {checks[i][0].lower()}  ({done} of {len(checks)})")
+                on_progress(done, len(checks), t("checked", name=t(checks[i][0]), done=done, total=len(checks)))
     return results
 
 
 if __name__ == "__main__":
-    for r in run_all_checks(lambda d, t, text: print(text)):
+    import sys
+    from i18n import set_language
+    set_language(sys.argv[1] if len(sys.argv) > 1 else "en")
+    for r in run_all_checks(lambda d, total, text: print(text)):
         print(f"\n[{r.status.upper()}] {r.title}: {r.summary}")
         for i, step in enumerate(r.fix, 1):
             print(f"   {i}. {step}")

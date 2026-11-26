@@ -3,24 +3,29 @@ canvas_list.py - a scrollable list where everything is drawn on ONE canvas.
 
 Why: in Tkinter on Windows every label, button and frame is its own little window.
 When a list made of hundreds of them scrolls, Windows repaints them one after another,
-and you see half-moved, doubled text ("ghosting"). A tkinter Canvas instead draws
-everything into an off-screen picture and puts it on screen in one go - so scrolling
-a canvas can't ghost.
+and you can see half-moved, doubled text ("ghosting"). A tkinter Canvas draws
+everything into an off-screen picture and shows it in one go - no ghosting.
 
 So the cards, text, buttons, tiles and "Show details" links are all canvas items:
-  CanvasList      the scrollable canvas (+ scrollbar, smooth mouse wheel, fade-in)
+  CanvasList      the scrollable canvas (+ scrollbar, smooth wheel, hover outline, fade-in)
   HeadingBlock    a small section title ("NEEDS ATTENTION  9")
   CardBlock       one health check result
   OverviewBlock   the "At a glance" tiles
   SpecBlock       one section of specs (label / value rows)
+  LanguageBlock   the language setting (Settings tab)
+  NoteBlock       a quiet card with one line of text
   SkeletonBlock   a grey placeholder card while loading
-  MessageBlock    a simple card with a title and a message (e.g. errors)
+  MessageBlock    a card with a title and a message (e.g. errors)
 Each block has draw(list, left, right, y): it draws itself starting at height y
 and returns the height where it ends.
 
 Layering rule: canvas items drawn later appear on top. Backgrounds (cards, boxes,
-tiles, buttons) are drawn AFTER their text (because only then do we know how tall
-they must be) and are then moved underneath with `below=<first item they hold>`.
+tiles, buttons) are drawn AFTER their text (only then do we know how tall they
+must be) and are then moved underneath with `below=<first item they hold>`.
+
+Hovering: blocks register "hover targets" (a rectangle + what to do). One mouse
+handler finds the smallest target under the pointer (a button inside a card wins
+over the card) and draws a soft two-ring outline around it.
 """
 
 import tkinter
@@ -29,6 +34,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 
 import theme as T
+from i18n import LANGUAGES, t
 from ui_effects import FastFrame, FastLabel, animate, blend, resolve
 
 
@@ -42,18 +48,24 @@ def font(size, weight="normal"):
 
 
 # --------------------------------------------------------------------------
-# Smooth rounded corners
+# Smooth rounded corners (filled, and outline-only for the hover rings)
 # --------------------------------------------------------------------------
 
 _corner_cache = {}
 
 
+def _quarters(img, r):
+    size = r * 2
+    parts = [img.crop(box) for box in ((0, 0, r, r), (r, 0, size, r), (0, r, r, size), (r, r, size, size))]
+    return tuple(ImageTk.PhotoImage(p) for p in parts)
+
+
 def corner_images(radius, fill, border):
-    """Four small, smoothly anti-aliased corner pictures (top-left, top-right,
-    bottom-left, bottom-right) for a rounded box. Cached, so each is made only once."""
-    key = (radius, fill, border)
+    """Four anti-aliased corner pictures (top-left, top-right, bottom-left, bottom-right)
+    for a filled rounded box. Cached, so each is made only once."""
+    key = ("fill", radius, fill, border)
     if key not in _corner_cache:
-        if len(_corner_cache) > 200:
+        if len(_corner_cache) > 300:
             _corner_cache.clear()
         ss, size = 4, radius * 2                      # draw 4x bigger, then shrink = smooth edges
         img = Image.new("RGBA", (size * ss, size * ss), (0, 0, 0, 0))
@@ -63,11 +75,36 @@ def corner_images(radius, fill, border):
             draw.ellipse([ss, ss, size * ss - 1 - ss, size * ss - 1 - ss], fill=fill)
         else:
             draw.ellipse([0, 0, size * ss - 1, size * ss - 1], fill=fill)
-        img = img.resize((size, size), Image.LANCZOS)
-        r = radius
-        parts = [img.crop(box) for box in ((0, 0, r, r), (r, 0, size, r), (0, r, r, size), (r, r, size, size))]
-        _corner_cache[key] = tuple(ImageTk.PhotoImage(p) for p in parts)
+        _corner_cache[key] = _quarters(img.resize((size, size), Image.LANCZOS), radius)
     return _corner_cache[key]
+
+
+def ring_corner_images(radius, color, width):
+    """Corner pictures for an outline-only rounded rectangle (used by the hover rings)."""
+    key = ("ring", radius, color, width)
+    if key not in _corner_cache:
+        if len(_corner_cache) > 300:
+            _corner_cache.clear()
+        ss, size = 4, radius * 2
+        img = Image.new("RGBA", (size * ss, size * ss), (0, 0, 0, 0))
+        ImageDraw.Draw(img).ellipse([0, 0, size * ss - 1, size * ss - 1], outline=color, width=width * ss)
+        _corner_cache[key] = _quarters(img.resize((size, size), Image.LANCZOS), radius)
+    return _corner_cache[key]
+
+
+class HoverTarget:
+    def __init__(self, rect, radius, bg, ring, on_click, on_enter, on_leave, ring_size):
+        self.rect, self.radius, self.bg, self.ring = rect, radius, bg, ring
+        self.on_click, self.on_enter, self.on_leave = on_click, on_enter, on_leave
+        self.ring_size = ring_size          # "large" for cards, "small" for buttons and tiles
+
+    def contains(self, x, y):
+        x0, y0, x1, y1 = self.rect
+        return x0 <= x <= x1 and y0 <= y <= y1
+
+    def area(self):
+        x0, y0, x1, y1 = self.rect
+        return (x1 - x0) * (y1 - y0)
 
 
 # --------------------------------------------------------------------------
@@ -96,6 +133,8 @@ class CanvasList(FastFrame):
         self.group_of = {}        # (text colour, background) -> tag shared by every text with those colours
         self.colors_of = {}       # that tag -> (text colour, background)
         self.boxes = {}           # box tag -> (corner image ids, radius, border colour)
+        self.hover_targets = []
+        self.hovered = None
         self.skeleton_items = []
         self._tag_counter = 0
         self._relayout_job = None
@@ -103,6 +142,9 @@ class CanvasList(FastFrame):
         self._gliding = False
 
         self.canvas.bind("<Configure>", self._on_configure)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", lambda e: self._set_hover(None))
+        self.canvas.bind("<Button-1>", self._on_click)
         self.canvas.bind_all("<MouseWheel>", self._on_wheel, add="+")
         CanvasList.instances.append(self)
 
@@ -130,15 +172,24 @@ class CanvasList(FastFrame):
         self.group_of.clear()
         self.colors_of.clear()
         self.boxes.clear()
+        self.hover_targets = []
+        self.hovered = None
+        c.configure(cursor="")
         self.skeleton_items = []
         c.configure(bg=resolve(T.BACKGROUND))
-        left, right = S(12), self.width - S(12)
+        left, right = S(14), self.width - S(14)
         y = S(4)
         for block in self.blocks:
             y = block.draw(self, left, right, y)
-        total = y + S(16)
+        total = y + S(18)
         c.configure(scrollregion=(0, 0, self.width, total))
         c.yview_moveto(offset / total if offset > 0 else 0)
+        # When everything fits, make the scrollbar blend into the background (removing it
+        # would change the width and make the content jump).
+        fits = total <= c.winfo_height()
+        self.scrollbar.configure(button_color=T.BACKGROUND if fits else T.BORDER_STRONG,
+                                 button_hover_color=T.BACKGROUND if fits else T.MUTED)
+        self.refresh_hover()
 
     def _on_configure(self, event):
         if event.width != self.width:
@@ -209,22 +260,74 @@ class CanvasList(FastFrame):
         for item, img in zip(ids, corner_images(r, f, resolve(border) if border else None)):
             self.canvas.itemconfigure(item, image=img)
 
-    def clickable(self, items, on_click, on_enter=None, on_leave=None):
-        """Make canvas items react to the mouse: hand cursor, hover and click."""
-        def enter(event):
-            self.canvas.configure(cursor="hand2")
-            if on_enter:
-                on_enter()
+    def hover_target(self, rect, radius=0, bg=T.BACKGROUND, ring=True, on_click=None, on_enter=None,
+                     on_leave=None, ring_size="small"):
+        """Register an area that reacts to the mouse (outline, hover colours, clicks)."""
+        self.hover_targets.append(HoverTarget(tuple(int(v) for v in rect), int(radius), bg, ring,
+                                              on_click, on_enter, on_leave, ring_size))
 
-        def leave(event):
-            self.canvas.configure(cursor="")
-            if on_leave:
-                on_leave()
+    # ------------------------------------------------------------ hover & click
 
-        for item in items:
-            self.canvas.tag_bind(item, "<Enter>", enter)
-            self.canvas.tag_bind(item, "<Leave>", leave)
-            self.canvas.tag_bind(item, "<Button-1>", lambda event: on_click())
+    def _target_at(self, x, y):
+        inside = [target for target in self.hover_targets if target.contains(x, y)]
+        return min(inside, key=HoverTarget.area) if inside else None
+
+    def _on_motion(self, event):
+        self._set_hover(self._target_at(self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)))
+
+    def refresh_hover(self):
+        """Re-check what's under the mouse (after scrolling or redrawing)."""
+        try:
+            px, py = self.winfo_pointerxy()
+            if self.winfo_containing(px, py) is not self.canvas:
+                self._set_hover(None)
+                return
+            x = self.canvas.canvasx(px - self.canvas.winfo_rootx())
+            y = self.canvas.canvasy(py - self.canvas.winfo_rooty())
+            self._set_hover(self._target_at(x, y))
+        except (tkinter.TclError, KeyError):
+            pass
+
+    def _set_hover(self, target):
+        if target is self.hovered:
+            return
+        old, self.hovered = self.hovered, target
+        self.canvas.delete("hover_ring")
+        if old and old.on_leave:
+            old.on_leave()
+        if target:
+            if target.ring:
+                self._draw_ring(target)
+            if target.on_enter:
+                target.on_enter()
+        self.canvas.configure(cursor="hand2" if target and target.on_click else "")
+
+    def _draw_ring(self, target):
+        """A soft glow around the hovered element: a clear inner ring and a faint outer one."""
+        c = self.canvas
+        glow = T.HOVER_GLOW
+        if target.ring_size == "large":
+            rings = ((S(3), 2, 0.42), (S(6), 3, 0.14))     # (distance from the edge, line width, strength)
+        else:
+            rings = ((S(2), 2, 0.50), (S(4), 2, 0.16))
+        x0, y0, x1, y1 = target.rect
+        for distance, width, strength in rings:
+            color = blend(target.bg, glow, strength)
+            r = target.radius + distance
+            ax0, ay0, ax1, ay1 = x0 - distance, y0 - distance, x1 + distance, y1 + distance
+            half = width / 2
+            for line in ((ax0 + r, ay0 + half, ax1 - r, ay0 + half), (ax0 + r, ay1 - half, ax1 - r, ay1 - half),
+                         (ax0 + half, ay0 + r, ax0 + half, ay1 - r), (ax1 - half, ay0 + r, ax1 - half, ay1 - r)):
+                c.create_line(*line, fill=color, width=width, tags=("hover_ring",))
+            images = ring_corner_images(r, color, width)
+            for (x, y, anchor), img in zip(((ax0, ay0, "nw"), (ax1, ay0, "ne"), (ax0, ay1, "sw"), (ax1, ay1, "se")),
+                                           images):
+                c.create_image(x, y, image=img, anchor=anchor, tags=("hover_ring",))
+
+    def _on_click(self, event):
+        target = self._target_at(self.canvas.canvasx(event.x), self.canvas.canvasy(event.y))
+        if target and target.on_click:
+            target.on_click()
 
     # ------------------------------------------------------------ effects
 
@@ -233,17 +336,17 @@ class CanvasList(FastFrame):
         Without `items`, all texts fade - texts with the same colours share a tag, so each
         frame needs only a handful of updates. With `items`, only those texts fade."""
         if items is None:
-            targets = [(tag, colors) for tag, colors in self.colors_of.items()]
+            targets = list(self.colors_of.items())
         else:
             targets = []
             for item in items:
-                group = next((t for t in self.canvas.gettags(item) if t.startswith("col")), None)
+                group = next((tag for tag in self.canvas.gettags(item) if tag.startswith("col")), None)
                 if group:
                     targets.append((item, self.colors_of[group]))
 
-        def step(t):
+        def step(progress):
             for target, (color, bg) in targets:
-                self.canvas.itemconfigure(target, fill=blend(bg, color, t))
+                self.canvas.itemconfigure(target, fill=blend(bg, color, progress))
 
         step(0)
         animate(self, duration_ms, step)
@@ -278,11 +381,34 @@ class CanvasList(FastFrame):
         if pixels == 0 or (pixels < 0 and top <= 0) or (pixels > 0 and bottom >= 1):
             self._distance_left = 0
             self._gliding = False
+            self.refresh_hover()                       # the content moved under the mouse
             return
         self.canvas.yview_scroll(pixels, "units")      # 1 unit = 1 pixel (yscrollincrement=1)
         self.canvas.update_idletasks()                 # draw the strip that just scrolled into view right away
         self._distance_left -= pixels
         self.after(16, self._glide)
+
+
+# --------------------------------------------------------------------------
+# Spacing used by the blocks (in unscaled pixels)
+# --------------------------------------------------------------------------
+
+CARD_MARGIN = 9        # space above and below every card
+CARD_PAD = 26          # space between a card's edge and its content
+
+
+def numbered_lines(L, x, y, lines, marker, size, color, bg, width, gap):
+    """Draw a list (numbered steps or bullet points) with one item per line, a fixed
+    column for the number/bullet so wrapped lines line up, and a gap between items.
+    Returns (first item, bottom)."""
+    first, bottom = None, y
+    indent = S(26)
+    for i, line in enumerate(lines, start=1):
+        mark = L.text(x, bottom, marker(i), size, color=color, bg=bg)
+        body = L.text(x + indent, bottom, line, size, color=color, bg=bg, width=width - indent)
+        first = first or mark
+        bottom = max(L.bottom(mark), L.bottom(body)) + S(gap)
+    return first, bottom - S(gap)
 
 
 # --------------------------------------------------------------------------
@@ -294,8 +420,8 @@ class HeadingBlock:
         self.text = text.upper() + (f"   {count}" if count is not None else "")
 
     def draw(self, L, left, right, y):
-        item = L.text(left + S(4), y + S(20), self.text, 13, "bold", T.MUTED, bg=T.BACKGROUND)
-        return L.bottom(item) + S(6)
+        item = L.text(left + S(4), y + S(24), self.text, 13, "bold", T.MUTED, bg=T.BACKGROUND)
+        return L.bottom(item) + S(8)
 
 
 class SkeletonBlock:
@@ -305,16 +431,16 @@ class SkeletonBlock:
         self.index = index
 
     def draw(self, L, left, right, y):
-        top, bottom = y + S(7), y + S(7) + S(112)
+        top, bottom = y + S(CARD_MARGIN), y + S(CARD_MARGIN) + S(118)
         L.box(left, top, right, bottom, S(14), T.CARD, T.BORDER)
         width = right - left
-        bars = ((top + S(36), S(180 + 40 * (self.index % 3)), S(16)),
-                (top + S(70), int(width * (0.55 - 0.08 * (self.index % 2))), S(12)))
+        bars = ((top + S(38), S(180 + 40 * (self.index % 3)), S(16)),
+                (top + S(74), int(width * (0.55 - 0.08 * (self.index % 2))), S(12)))
         for bar_y, bar_w, thickness in bars:
-            item = L.canvas.create_line(left + S(32), bar_y, left + S(32) + bar_w, bar_y, width=thickness,
+            item = L.canvas.create_line(left + S(34), bar_y, left + S(34) + bar_w, bar_y, width=thickness,
                                         capstyle="round", fill=resolve(T.SUBTLE))
             L.skeleton_items.append(item)
-        return bottom + S(7)
+        return bottom + S(CARD_MARGIN)
 
 
 class MessageBlock:
@@ -322,14 +448,30 @@ class MessageBlock:
         self.title, self.message = title, message
 
     def draw(self, L, left, right, y):
-        top = y + S(7)
-        pad = S(26)
-        title = L.text(left + pad, top + S(20), self.title, 19, "bold")
-        message = L.text(left + pad, L.bottom(title) + S(4), self.message, 15, color=T.SECONDARY,
+        top = y + S(CARD_MARGIN)
+        pad = S(CARD_PAD)
+        title = L.text(left + pad, top + S(22), self.title, 19, "bold")
+        message = L.text(left + pad, L.bottom(title) + S(8), self.message, 15, color=T.SECONDARY,
                          width=right - left - 2 * pad)
-        bottom = L.bottom(message) + S(20)
+        bottom = L.bottom(message) + S(22)
         L.box(left, top, right, bottom, S(14), T.CARD, T.BORDER, below=title)
-        return bottom + S(7)
+        L.hover_target((left, top, right, bottom), S(14), ring_size="large")
+        return bottom + S(CARD_MARGIN)
+
+
+class NoteBlock:
+    """A quiet card holding one line of muted text."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def draw(self, L, left, right, y):
+        top = y + S(CARD_MARGIN)
+        pad = S(CARD_PAD)
+        item = L.text(left + pad, top + S(20), self.text, 15, color=T.MUTED, width=right - left - 2 * pad)
+        bottom = L.bottom(item) + S(20)
+        L.box(left, top, right, bottom, S(14), T.CARD, T.BORDER, below=item)
+        return bottom + S(CARD_MARGIN)
 
 
 class CardBlock:
@@ -339,80 +481,84 @@ class CardBlock:
         self.result = result
         self.on_action = on_action        # on_action(target, button text)
         self.details_open = False
-        self.details_item = None
+        self.details_items = []
 
     def toggle_details(self, L):
         self.details_open = not self.details_open
         L.relayout()
-        if self.details_open and self.details_item:
-            L.fade_in(300, items=[self.details_item])
+        if self.details_open and self.details_items:
+            L.fade_in(300, items=self.details_items)
 
     def draw(self, L, left, right, y):
         r = self.result
-        style = T.STATUS_STYLE[r.status]
+        color = T.STATUS_STYLE[r.status]["color"]
         c = L.canvas
-        top = y + S(7)
-        pad = S(24)
-        text_x = left + pad + S(26)
+        top = y + S(CARD_MARGIN)
+        pad = S(CARD_PAD)
+        text_x = left + pad + S(28)
         text_right = right - pad
 
         # Title first: it's this card's first (lowest) item, so the card background goes under it.
-        title = L.text(text_x, top + S(20), r.title, 19, "bold")
+        title = L.text(text_x, top + S(22), r.title, 19, "bold")
         title_box = c.bbox(title)
         middle = (title_box[1] + title_box[3]) / 2
-        L.text(left + pad, middle, "●", 14, color=style["color"], anchor="w")
-        L.text(text_right, middle, style["label"], 14, "bold", style["color"], anchor="e")
-        summary = L.text(text_x, L.bottom(title) + S(4), r.summary, 16, color=T.SECONDARY,
+        L.text(left + pad, middle, "●", 14, color=color, anchor="w")
+        L.text(text_right, middle, t(f"status_{r.status}"), 14, "bold", color, anchor="e")
+        summary = L.text(text_x, L.bottom(title) + S(8), r.summary, 16, color=T.SECONDARY,
                          width=text_right - text_x)
         y_now = L.bottom(summary)
 
         # "How to fix" box: numbered steps and buttons that open the right Windows tool
         if r.fix or r.actions:
-            box_top = y_now + S(16)
-            inner_x = text_x + S(18)
-            iy = box_top + S(14)
+            box_top = y_now + S(18)
+            inner_x = text_x + S(20)
+            inner_width = text_right - inner_x - S(20)
+            iy = box_top + S(18)
             first_inside = None
             if r.fix:
-                heading = L.text(inner_x, iy, "How to fix", 15, "bold", bg=T.SUBTLE)
+                heading = L.text(inner_x, iy, t("how_to_fix"), 15, "bold", bg=T.SUBTLE)
                 first_inside = heading
-                steps = "\n".join(f"{n}.  {step}" for n, step in enumerate(r.fix, start=1))
-                steps_item = L.text(inner_x, L.bottom(heading) + S(6), steps, 15, bg=T.SUBTLE,
-                                    width=text_right - inner_x - S(18))
-                iy = L.bottom(steps_item)
+                _, iy = numbered_lines(L, inner_x, L.bottom(heading) + S(10), r.fix, lambda n: f"{n}.",
+                                       15, T.TEXT, T.SUBTLE, inner_width, gap=8)
             if r.actions:
-                iy += S(12) if r.fix else 0
+                iy += S(16) if r.fix else 0
                 bx = inner_x - S(2)
                 for label, target in r.actions:
-                    caption = L.text(bx + S(14), iy + S(18), label + "  ↗", 14, bg=T.CARD, anchor="w")
-                    button = L.box(bx, iy, L.right_edge(caption) + S(14), iy + S(36), S(8), T.CARD,
-                                   T.BORDER_STRONG, below=caption)
+                    caption = L.text(bx + S(16), iy + S(19), label + "  ↗", 14, bg=T.CARD, anchor="w")
+                    bx1 = L.right_edge(caption) + S(16)
+                    button = L.box(bx, iy, bx1, iy + S(38), S(9), T.CARD, T.BORDER_STRONG, below=caption)
                     first_inside = first_inside or button     # the button's background is its lowest item
-                    L.clickable([button, caption], lambda t=target, n=label: self.on_action(t, n),
-                                on_enter=lambda b=button: L.recolor_box(b, T.BORDER),
-                                on_leave=lambda b=button: L.recolor_box(b, T.CARD))
-                    bx = L.right_edge(caption) + S(14) + S(8)
-                iy += S(36)
-            box_bottom = iy + S(16)
-            L.box(text_x, box_top, text_right, box_bottom, S(10), T.SUBTLE, below=first_inside)
+                    L.hover_target((bx, iy, bx1, iy + S(38)), S(9), bg=T.SUBTLE,
+                                   on_click=lambda t_=target, n=label: self.on_action(t_, n),
+                                   on_enter=lambda b=button: L.recolor_box(b, T.BORDER),
+                                   on_leave=lambda b=button: L.recolor_box(b, T.CARD))
+                    bx = bx1 + S(12)
+                iy += S(38)
+            box_bottom = iy + S(18)
+            L.box(text_x, box_top, text_right, box_bottom, S(11), T.SUBTLE, below=first_inside)
             y_now = box_bottom
 
         # "Show details" link - the technical text is only drawn while it's open
-        self.details_item = None
+        self.details_items = []
         if r.details:
-            toggle = L.text(text_x, y_now + S(14),
-                            "Hide details   ▴" if self.details_open else "Show details   ▾", 15, color=T.MUTED)
-            L.clickable([toggle], lambda: self.toggle_details(L),
-                        on_enter=lambda: c.itemconfigure(toggle, fill=resolve(T.TEXT)),
-                        on_leave=lambda: c.itemconfigure(toggle, fill=resolve(T.MUTED)))
+            label = (t("hide_details") + "   ▴") if self.details_open else (t("show_details") + "   ▾")
+            toggle = L.text(text_x, y_now + S(16), label, 15, color=T.MUTED)
+            tb = c.bbox(toggle)
+            L.hover_target((tb[0] - S(4), tb[1] - S(2), tb[2] + S(4), tb[3] + S(2)), ring=False,
+                           on_click=lambda: self.toggle_details(L),
+                           on_enter=lambda: c.itemconfigure(toggle, fill=resolve(T.TEXT)),
+                           on_leave=lambda: c.itemconfigure(toggle, fill=resolve(T.MUTED)))
             y_now = L.bottom(toggle)
             if self.details_open:
-                self.details_item = L.text(text_x, y_now + S(8), "\n".join(f"•   {d}" for d in r.details), 15,
-                                           color=T.SECONDARY, width=text_right - text_x)
-                y_now = L.bottom(self.details_item)
+                start = len(c.find_all())
+                _, y_now = numbered_lines(L, text_x, y_now + S(10), r.details, lambda n: "•",
+                                          15, T.SECONDARY, T.CARD, text_right - text_x, gap=6)
+                self.details_items = list(c.find_all()[start:])
 
-        bottom = y_now + S(20)
+        bottom = y_now + S(22)
         L.box(left, top, right, bottom, S(14), T.CARD, T.BORDER, below=title)
-        return bottom + S(7)
+        L.hover_target((left, top, right, bottom), S(14), ring_size="large")
+        return bottom + S(CARD_MARGIN)
 
 
 class OverviewBlock:
@@ -423,10 +569,10 @@ class OverviewBlock:
         self.on_copy = on_copy            # on_copy(text, message)
 
     def draw(self, L, left, right, y):
-        top = y + S(7)
+        top = y + S(CARD_MARGIN)
         pad = S(22)
-        heading = L.text(left + S(26), top + S(20), "At a glance", 19, "bold")
-        row_y = L.bottom(heading) + S(12)
+        heading = L.text(left + S(CARD_PAD), top + S(22), t("at_a_glance"), 19, "bold")
+        row_y = L.bottom(heading) + S(14)
         gap = S(12)
         tile_w = (right - left - 2 * pad - gap) / 2
         for start in range(0, len(self.overview), 2):
@@ -434,50 +580,102 @@ class OverviewBlock:
             for col, (title, value, detail) in enumerate(self.overview[start:start + 2]):
                 x0 = left + pad + col * (tile_w + gap)
                 inner, width = x0 + S(18), tile_w - S(36)
-                t = L.text(inner, row_y + S(14), title.upper(), 12, "bold", T.MUTED, bg=T.SUBTLE)
-                v = L.text(inner, L.bottom(t) + S(3), value, 17, "bold", bg=T.SUBTLE, width=width)
-                d = L.text(inner, L.bottom(v) + S(3), detail, 14, color=T.SECONDARY, bg=T.SUBTLE, width=width)
-                drawn.append((x0, (t, v, d), title, value, detail))
-                row_bottom = max(row_bottom, L.bottom(d) + S(14))
-            for x0, items, title, value, detail in drawn:
-                tile = L.box(x0, row_y, x0 + tile_w, row_bottom, S(11), T.SUBTLE, below=items[0])
+                a = L.text(inner, row_y + S(16), title.upper(), 13, "bold", T.MUTED, bg=T.SUBTLE)
+                b = L.text(inner, L.bottom(a) + S(6), value, 17, "bold", bg=T.SUBTLE, width=width)
+                d = L.text(inner, L.bottom(b) + S(5), detail, 14, color=T.SECONDARY, bg=T.SUBTLE, width=width)
+                drawn.append((x0, a, title, value, detail))
+                row_bottom = max(row_bottom, L.bottom(d) + S(16))
+            for x0, first, title, value, detail in drawn:
+                tile = L.box(x0, row_y, x0 + tile_w, row_bottom, S(11), T.SUBTLE, below=first)
                 copy_text = f"{value} ({detail})" if detail else value
-                L.clickable([tile, *items], lambda t=copy_text, n=title: self.on_copy(t, f"Copied {n.lower()}"),
-                            on_enter=lambda b=tile: L.recolor_box(b, T.BORDER),
-                            on_leave=lambda b=tile: L.recolor_box(b, T.SUBTLE))
+                L.hover_target((x0, row_y, x0 + tile_w, row_bottom), S(11), bg=T.CARD,
+                               on_click=lambda c_=copy_text, n=title: self.on_copy(c_, t("copied", what=n.lower())),
+                               on_enter=lambda b_=tile: L.recolor_box(b_, T.BORDER),
+                               on_leave=lambda b_=tile: L.recolor_box(b_, T.SUBTLE))
             row_y = row_bottom + gap
-        bottom = row_y - gap + S(20)
+        bottom = row_y - gap + S(22)
         L.box(left, top, right, bottom, S(14), T.CARD, T.BORDER, below=heading)
-        return bottom + S(7)
+        L.hover_target((left, top, right, bottom), S(14), ring_size="large")
+        return bottom + S(CARD_MARGIN)
 
 
 class SpecBlock:
     """One section of the System tab: label / value rows. Click a value to copy it."""
 
-    LABEL_WIDTH = 210
+    LABEL_WIDTH = 230
 
     def __init__(self, title, rows, on_copy):
         self.title, self.rows, self.on_copy = title, rows, on_copy
 
     def draw(self, L, left, right, y):
         c = L.canvas
-        top = y + S(7)
-        pad = S(26)
-        heading = L.text(left + pad, top + S(20), self.title, 19, "bold")
-        row_y = L.bottom(heading) + S(10)
+        top = y + S(CARD_MARGIN)
+        pad = S(CARD_PAD)
+        heading = L.text(left + pad, top + S(22), self.title, 19, "bold")
+        row_y = L.bottom(heading) + S(14)
         value_x = left + pad + S(self.LABEL_WIDTH)
         value_width = right - pad - value_x
         for label, value in self.rows:
             if value is None:        # sub-heading, e.g. one RAM stick
                 sub = L.text(left + pad, row_y + S(10), label, 16, "bold")
-                row_y = L.bottom(sub) + S(6)
+                row_y = L.bottom(sub) + S(10)
                 continue
-            name = L.text(left + pad, row_y, label, 15, color=T.MUTED)
+            name = L.text(left + pad, row_y, label, 15, color=T.MUTED, width=S(self.LABEL_WIDTH) - S(16))
             val = L.text(value_x, row_y, str(value), 15, width=value_width)
-            L.clickable([val], lambda v=str(value), n=label: self.on_copy(v, f"Copied {n}"),
-                        on_enter=lambda i=val: c.itemconfigure(i, fill=resolve(T.LINK_HOVER)),
-                        on_leave=lambda i=val: c.itemconfigure(i, fill=resolve(T.TEXT)))
-            row_y = max(L.bottom(name), L.bottom(val)) + S(8)
-        bottom = row_y + S(14)
+            vb = c.bbox(val)
+            L.hover_target((vb[0] - S(4), vb[1] - S(2), vb[2] + S(4), vb[3] + S(2)), ring=False,
+                           on_click=lambda v=str(value), n=label: self.on_copy(v, t("copied", what=n)),
+                           on_enter=lambda i=val: c.itemconfigure(i, fill=resolve(T.LINK_HOVER)),
+                           on_leave=lambda i=val: c.itemconfigure(i, fill=resolve(T.TEXT)))
+            row_y = max(L.bottom(name), L.bottom(val)) + S(12)
+        bottom = row_y + S(12)
         L.box(left, top, right, bottom, S(14), T.CARD, T.BORDER, below=heading)
-        return bottom + S(7)
+        L.hover_target((left, top, right, bottom), S(14), ring_size="large")
+        return bottom + S(CARD_MARGIN)
+
+
+class LanguageBlock:
+    """Settings: choose the app's language. The choice applies after a restart."""
+
+    def __init__(self, selected, needs_restart, on_select, on_restart):
+        self.selected = selected              # language code chosen in the settings
+        self.needs_restart = needs_restart
+        self.on_select, self.on_restart = on_select, on_restart
+
+    def draw(self, L, left, right, y):
+        top = y + S(CARD_MARGIN)
+        pad = S(CARD_PAD)
+        heading = L.text(left + pad, top + S(22), t("language"), 19, "bold")
+        desc = L.text(left + pad, L.bottom(heading) + S(8), t("language_desc"), 15, color=T.SECONDARY,
+                      width=right - left - 2 * pad)
+        by = L.bottom(desc) + S(18)
+        bx = left + pad
+        for code, name in LANGUAGES.items():
+            chosen = code == self.selected
+            fill, text_color = (T.PRIMARY, T.PRIMARY_TEXT) if chosen else (T.CARD, T.TEXT)
+            caption = L.text(bx + S(22), by + S(21), ("✓  " if chosen else "") + name, 15, "bold",
+                             text_color, bg=fill, anchor="w")
+            bx1 = max(L.right_edge(caption) + S(22), bx + S(150))
+            button = L.box(bx, by, bx1, by + S(42), S(10), fill, None if chosen else T.BORDER_STRONG, below=caption)
+            L.hover_target((bx, by, bx1, by + S(42)), S(10), bg=T.CARD,
+                           on_click=None if chosen else (lambda c_=code: self.on_select(c_)),
+                           on_enter=None if chosen else (lambda b=button: L.recolor_box(b, T.SUBTLE)),
+                           on_leave=None if chosen else (lambda b=button: L.recolor_box(b, T.CARD)))
+            bx = bx1 + S(12)
+        bottom = by + S(42)
+
+        if self.needs_restart:
+            note = L.text(left + pad, bottom + S(18), t("restart_note"), 15, color=T.TEXT,
+                          width=right - left - 2 * pad)
+            ry = L.bottom(note) + S(12)
+            caption = L.text(left + pad + S(20), ry + S(19), t("restart_now") + "  ↻", 14, "bold",
+                             T.PRIMARY_TEXT, bg=T.PRIMARY, anchor="w")
+            rx1 = L.right_edge(caption) + S(20)
+            L.box(left + pad, ry, rx1, ry + S(38), S(9), T.PRIMARY, below=caption)
+            L.hover_target((left + pad, ry, rx1, ry + S(38)), S(9), bg=T.CARD, on_click=self.on_restart)
+            bottom = ry + S(38)
+
+        bottom += S(24)
+        L.box(left, top, right, bottom, S(14), T.CARD, T.BORDER, below=heading)
+        L.hover_target((left, top, right, bottom), S(14), ring_size="large")
+        return bottom + S(CARD_MARGIN)

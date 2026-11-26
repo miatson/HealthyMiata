@@ -3,17 +3,21 @@ specs.py - collects the PC's specs for the "System" tab.
 
 collect_specs() returns:
   {
+    "overview": [ (title, main value, small detail), ... ]   # the "At a glance" tiles
     "sections": [ (section title, [ (label, value), ... ]), ... ],
     "summary":  [ (label, value), ... ]   # a short version used in the copied report
   }
 A row whose value is None is a small sub-heading (e.g. one RAM stick or one disk).
 
+All labels come from i18n.py (English / Polish). Values that come straight from
+Windows (model names, driver versions, ...) are shown as they are.
 Things like IP and MAC addresses are left out on purpose, so the copied
 specs are safe to paste on a forum when asking for help.
 """
 
 import re
 
+from i18n import t, tn
 from powershell import as_list, run_powershell
 
 SPECS_SCRIPT = r"""
@@ -49,14 +53,14 @@ $powerPlan = try {
 
 # Monitor names: the detailed list needs admin rights, so fall back to Device Manager names.
 $monitors = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue | ForEach-Object {
-    [pscustomobject]@{ name = (Get-WmiText $_.UserFriendlyName); maker = (Get-WmiText $_.ManufacturerName); year = $_.YearOfManufacture }
+    [pscustomobject]@{ name = (Get-WmiText $_.UserFriendlyName); maker = (Get-WmiText $_.ManufacturerName); year = $_.YearOfManufacture; disabled = $false }
 })
 if (-not $monitors) {
     $monitors = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Monitor'" -ErrorAction SilentlyContinue | ForEach-Object {
         $n = [string]$_.Name
         [pscustomobject]@{
-            name  = $(if ($n -match '\((.+)\)') { $matches[1] } else { $n }); maker = ''; year = $null
-            note  = $(if ($_.ConfigManagerErrorCode -eq 22) { 'monitor driver disabled in Device Manager' } else { '' })
+            name     = $(if ($n -match '\((.+)\)') { $matches[1] } else { $n }); maker = ''; year = $null
+            disabled = ($_.ConfigManagerErrorCode -eq 22)
         }
     })
 }
@@ -67,7 +71,7 @@ if (-not $monitors) {
     osName       = ([string]$os.Caption) -replace '^Microsoft ', ''
     osVersion    = [string]$cv.DisplayVersion
     osBuild      = "$($cv.CurrentBuild).$($cv.UBR)"
-    osArch       = $(if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' })
+    is64         = [Environment]::Is64BitOperatingSystem
     installDate  = Format-Date $os.InstallDate
     lastBoot     = $os.LastBootUpTime.ToString('yyyy-MM-dd HH:mm')
     secureBoot   = $secureBoot
@@ -129,8 +133,8 @@ def clean(value) -> str:
     return "" if text.lower() in JUNK_VALUES else text
 
 
-def plural(n: int, word: str) -> str:
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+def network_status(status):
+    return t("net_" + status) if status in ("Up", "Disconnected", "Disabled") else status
 
 
 def collect_specs() -> dict:
@@ -141,74 +145,78 @@ def collect_specs() -> dict:
     network, audio, monitors = as_list(d["network"]), as_list(d["audio"]), as_list(d["monitors"])
 
     windows = f"{d['osName']} {d['osVersion']}".strip()
+    arch = t("s_64bit") if d["is64"] else t("s_32bit")
     total_ram = sum(stick["gb"] or 0 for stick in ram)
-    secure_boot = {1: "On", 0: "Off"}.get(d["secureBoot"], "Unknown (legacy BIOS mode?)")
-    model = " ".join(filter(None, [clean(d["manufacturer"]), clean(d["model"])])) or "Custom-built PC"
+    secure_state = {1: "On", 0: "Off"}.get(d["secureBoot"], "Unknown")
+    secure_text = {"On": t("s_on"), "Off": t("s_off")}.get(secure_state, t("s_legacy"))
+    model = " ".join(filter(None, [clean(d["manufacturer"]), clean(d["model"])])) or t("s_custom_pc")
+    cores_threads = f"{tn('s_cores', cpu['cores'])} / {tn('s_threads', cpu['threads'])}"
 
     sections = []
 
-    sections.append(("Windows", [
-        ("Edition", windows),
-        ("Build", d["osBuild"]),
-        ("Architecture", d["osArch"]),
-        ("Installed on", d["installDate"]),
-        ("Last restart", d["lastBoot"]),
-        ("Secure Boot", secure_boot),
-        ("Power plan", d["powerPlan"] or "Unknown"),
-        ("PC model", model),
+    sections.append((t("s_windows"), [
+        (t("s_edition"), windows),
+        (t("s_build"), d["osBuild"]),
+        (t("s_arch"), arch),
+        (t("s_installed"), d["installDate"]),
+        (t("s_last_restart"), d["lastBoot"]),
+        (t("s_secure_boot"), secure_text),
+        (t("s_power_plan"), d["powerPlan"] or t("s_unknown")),
+        (t("s_pc_model"), model),
     ]))
 
-    sections.append(("Processor", [
-        ("Model", cpu["name"]),
-        ("Cores / threads", f"{cpu['cores']} cores / {cpu['threads']} threads"),
-        ("Base clock", f"{cpu['mhz'] / 1000:.2f} GHz" if cpu["mhz"] else "Unknown"),
-        ("Socket", cpu["socket"] or "Unknown"),
-        ("Cache", f"L2 {cpu['l2'] / 1024:.0f} MB  ·  L3 {cpu['l3'] / 1024:.0f} MB" if cpu["l3"] else "Unknown"),
-        ("Virtualization", "Enabled" if cpu["virt"] else "Disabled in BIOS"),
+    sections.append((t("s_processor"), [
+        (t("s_model"), cpu["name"]),
+        (t("s_cores_threads"), cores_threads),
+        (t("s_base_clock"), f"{cpu['mhz'] / 1000:.2f} GHz" if cpu["mhz"] else t("s_unknown")),
+        (t("s_socket"), cpu["socket"] or t("s_unknown")),
+        (t("s_cache"), f"L2 {cpu['l2'] / 1024:.0f} MB  ·  L3 {cpu['l3'] / 1024:.0f} MB" if cpu["l3"] else t("s_unknown")),
+        (t("s_virtualization"), t("s_enabled") if cpu["virt"] else t("s_disabled_bios")),
     ]))
 
     rows = []
     for gpu in gpus:
         rows.append((gpu["name"], None))
-        rows.append(("Video memory", f"{gpu['vramGB']} GB" if gpu["vramGB"] else "Unknown"))
-        rows.append(("Driver", f"{gpu['driver']}  ({gpu['driverDate']})"))
+        rows.append((t("s_vram"), f"{gpu['vramGB']} GB" if gpu["vramGB"] else t("s_unknown")))
+        rows.append((t("s_driver"), f"{gpu['driver']}  ({gpu['driverDate']})"))
         if gpu["res"]:
-            rows.append(("Current display", f"{gpu['res']} @ {gpu['hz']} Hz"))
-    sections.append(("Graphics", rows))
+            rows.append((t("s_current_display"), f"{gpu['res']} @ {gpu['hz']} Hz"))
+    sections.append((t("s_graphics"), rows))
 
-    rows = [("Total", f"{total_ram} GB"),
-            ("Slots used", f"{len(ram)} of {d['ramSlots']}" if d["ramSlots"] else str(len(ram)))]
+    rows = [(t("s_total"), f"{total_ram} GB"),
+            (t("s_slots_used"), t("s_x_of_y", used=len(ram), total=d["ramSlots"]) if d["ramSlots"] else str(len(ram)))]
     for stick in ram:
-        rows.append((stick["slot"] or "Memory stick", None))
-        rows.append(("Module", f"{clean(stick['maker'])} {stick['part']}".strip() or "Unknown"))
-        rows.append(("Size", f"{stick['gb']} GB"))
+        rows.append((stick["slot"] or t("s_memory_stick"), None))
+        rows.append((t("s_module"), f"{clean(stick['maker'])} {stick['part']}".strip() or t("s_unknown")))
+        rows.append((t("s_size"), f"{stick['gb']} GB"))
         speed = f"{stick['running']} MT/s"
         if stick["rated"] and stick["rated"] != stick["running"]:
-            speed += f"  (rated {stick['rated']} MT/s)"
-        rows.append(("Speed", speed))
-    sections.append(("Memory", rows))
+            speed += "  " + t("s_rated", speed=stick["rated"])
+        rows.append((t("s_speed"), speed))
+    sections.append((t("s_memory"), rows))
 
-    sections.append(("Motherboard", [
-        ("Manufacturer", board["maker"]),
-        ("Model", board["model"]),
-        ("Revision", clean(board["version"]) or "Unknown"),
-        ("BIOS version", board["bios"]),
-        ("BIOS date", board["biosDate"]),
+    sections.append((t("s_motherboard"), [
+        (t("s_manufacturer"), board["maker"]),
+        (t("s_model"), board["model"]),
+        (t("s_revision"), clean(board["version"]) or t("s_unknown")),
+        (t("s_bios_version"), board["bios"]),
+        (t("s_bios_date"), board["biosDate"]),
     ]))
 
     rows = []
     for disk in disks:
         rows.append((disk["name"], None))
-        rows.append(("Type", f"{disk['type']}  ·  {disk['bus']}"))
-        rows.append(("Capacity", f"{disk['gb']} GB"))
-        rows.append(("Health", disk["health"]))
-        rows.append(("Firmware", disk["firmware"] or "Unknown"))
+        rows.append((t("s_type"), f"{disk['type']}  ·  {disk['bus']}"))
+        rows.append((t("s_capacity"), f"{disk['gb']} GB"))
+        health = disk["health"]
+        rows.append((t("s_health"), t("health_" + health) if health in ("Healthy", "Warning", "Unhealthy") else health))
+        rows.append((t("s_firmware"), disk["firmware"] or t("s_unknown")))
     if volumes:
-        rows.append(("Drive letters", None))
+        rows.append((t("s_drive_letters"), None))
         for v in volumes:
-            name = f"Drive {v['letter']}" + (f"  ({v['label']})" if v["label"] else "")
-            rows.append((name, f"{v['free']} GB free of {v['gb']} GB  ·  {v['fs']}"))
-    sections.append(("Storage", rows))
+            name = t("s_drive", letter=v["letter"]) + (f"  ({v['label']})" if v["label"] else "")
+            rows.append((name, t("s_drive_free", free=v["free"], total=v["gb"], fs=v["fs"])))
+    sections.append((t("s_storage"), rows))
 
     if monitors:
         rows = []
@@ -216,24 +224,24 @@ def collect_specs() -> dict:
             text = f"{m['maker']} {m['name']}".strip()
             if m.get("year"):
                 text += f"  ({m['year']})"
-            if m.get("note"):
-                text += f"  ·  {m['note']}"
-            rows.append((f"Display {i}", text))
-        sections.append(("Displays", rows))
+            if m.get("disabled"):
+                text += "  ·  " + t("s_monitor_disabled")
+            rows.append((t("s_display_n", n=i), text))
+        sections.append((t("s_displays"), rows))
 
     rows = []
     for adapter in network:
         rows.append((adapter["desc"], None))
-        rows.append(("Name", adapter["name"]))
-        status = adapter["status"]
-        if status == "Up" and adapter["speed"]:
-            status = f"Connected  ·  {adapter['speed']}"
-        rows.append(("Status", status))
-        rows.append(("Driver", f"{adapter['driver']}  ({adapter['driverDate']})"))
-    sections.append(("Network", rows))
+        rows.append((t("s_name"), adapter["name"]))
+        status = network_status(adapter["status"])
+        if adapter["status"] == "Up" and adapter["speed"]:
+            status = f"{t('s_connected')}  ·  {adapter['speed']}"
+        rows.append((t("s_status"), status))
+        rows.append((t("s_driver"), f"{adapter['driver']}  ({adapter['driverDate']})"))
+    sections.append((t("s_network"), rows))
 
     if audio:
-        sections.append(("Audio", [("Device", name) for name in audio]))
+        sections.append((t("s_audio"), [(t("s_device"), name) for name in audio]))
 
     # "At a glance": the 8 things people ask about most. (title, main value, small detail)
     main_gpu = next((g for g in gpus if not any(w in g["name"] for w in ("Microsoft", "Virtual", "Parsec"))),
@@ -241,36 +249,41 @@ def collect_specs() -> dict:
     total_storage = sum(disk["gb"] or 0 for disk in disks)
     free_storage = sum(v["free"] or 0 for v in volumes)
     short_cpu = re.sub(r"\s+\d+-Core Processor$", "", cpu["name"])
+    gpu_detail = []
+    if main_gpu and main_gpu["vramGB"]:
+        gpu_detail.append(t("o_vram", gb=main_gpu["vramGB"]))
+    if main_gpu and main_gpu["driverDate"]:
+        gpu_detail.append(t("o_driver_from", date=main_gpu["driverDate"]))
     overview = [
-        ("Windows", windows, f"Build {d['osBuild']}  ·  {d['osArch']}"),
-        ("Processor", short_cpu, f"{cpu['cores']} cores  ·  {cpu['threads']} threads"),
-        ("Graphics", main_gpu["name"] if main_gpu else "Unknown",
-         (f"{main_gpu['vramGB']} GB video memory  ·  " if main_gpu and main_gpu["vramGB"] else "")
-         + (f"driver from {main_gpu['driverDate']}" if main_gpu else "")),
-        ("Memory", f"{total_ram} GB",
-         f"{plural(len(ram), 'stick')}  ·  {ram[0]['running']} MT/s" if ram else "Unknown"),
-        ("Storage", f"{total_storage / 1000:.1f} TB" if total_storage >= 1000 else f"{total_storage} GB",
-         f"{plural(len(disks), 'drive')}  ·  {free_storage:.0f} GB free"),
-        ("Motherboard", board["model"], f"BIOS {board['bios']}  ·  {board['biosDate']}"),
-        ("Display", f"{main_gpu['res']} @ {main_gpu['hz']} Hz" if main_gpu and main_gpu["res"] else "Unknown",
-         ", ".join(m["name"] for m in monitors if m["name"]) or ""),
-        ("Security", f"Secure Boot {secure_boot.split(' ')[0].lower()}",
-         f"Power plan: {d['powerPlan'] or 'unknown'}"),
+        (t("s_windows"), windows, f"{t('s_build')} {d['osBuild']}  ·  {arch}"),
+        (t("s_processor"), short_cpu, f"{tn('s_cores', cpu['cores'])}  ·  {tn('s_threads', cpu['threads'])}"),
+        (t("s_graphics"), main_gpu["name"] if main_gpu else t("s_unknown"), "  ·  ".join(gpu_detail)),
+        (t("s_memory"), f"{total_ram} GB",
+         f"{tn('o_sticks', len(ram))}  ·  {ram[0]['running']} MT/s" if ram else t("s_unknown")),
+        (t("s_storage"), f"{total_storage / 1000:.1f} TB" if total_storage >= 1000 else f"{total_storage} GB",
+         f"{tn('o_drives', len(disks))}  ·  {t('o_free', gb=f'{free_storage:.0f}')}"),
+        (t("s_motherboard"), board["model"], f"BIOS {board['bios']}  ·  {board['biosDate']}"),
+        (t("o_display"), f"{main_gpu['res']} @ {main_gpu['hz']} Hz" if main_gpu and main_gpu["res"] else t("s_unknown"),
+         ", ".join(m["name"] for m in monitors if m["name"])),
+        (t("o_security"), t("o_sb_" + secure_state), t("o_power_plan", plan=d["powerPlan"] or t("s_unknown"))),
     ]
 
     summary = [
-        ("Windows", f"{windows} (build {d['osBuild']})"),
-        ("CPU", cpu["name"]),
-        ("GPU", ", ".join(g["name"] for g in gpus)),
-        ("RAM", f"{total_ram} GB"),
-        ("Motherboard", f"{board['maker']} {board['model']} (BIOS {board['bios']}, {board['biosDate']})"),
+        ("Windows", f"{windows} ({t('r_build', build=d['osBuild'])})"),
+        (t("r_cpu"), cpu["name"]),
+        (t("r_gpu"), ", ".join(g["name"] for g in gpus)),
+        (t("r_ram"), f"{total_ram} GB"),
+        (t("s_motherboard"), f"{board['maker']} {board['model']} (BIOS {board['bios']}, {board['biosDate']})"),
     ]
     return {"overview": overview, "sections": sections, "summary": summary}
 
 
 if __name__ == "__main__":
+    import sys
+    from i18n import set_language
+    set_language(sys.argv[1] if len(sys.argv) > 1 else "en")
     specs = collect_specs()
-    print("== At a glance ==")
+    print("== " + t("at_a_glance") + " ==")
     for title, value, detail in specs["overview"]:
         print(f"  {title}: {value}   ({detail})")
     for title, rows in specs["sections"]:

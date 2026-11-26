@@ -270,8 +270,9 @@ class TabSwitcher(FastFrame):
         self.row = FastFrame(self, bg=bg)
         self.row.pack(anchor="w", pady=(0, 10))
         self.labels = {}
-        for i, name in enumerate(tabs):
-            label = FastLabel(self.row, text=name, size=size, weight="bold", color=muted_color, bg=bg,
+        # tabs is a list of (internal name, text shown) - e.g. ("Health", "Stan")
+        for i, (name, shown) in enumerate(tabs):
+            label = FastLabel(self.row, text=shown, size=size, weight="bold", color=muted_color, bg=bg,
                               cursor="hand2")
             label.pack(side="left", padx=(0 if i == 0 else gap, 0))
             label.bind("<Button-1>", lambda e, n=name: self.command(n))

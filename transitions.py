@@ -15,7 +15,7 @@ import math
 import time
 import tkinter
 
-from PIL import ImageGrab, ImageTk
+from PIL import Image, ImageDraw, ImageGrab, ImageTk
 
 from ui_effects import animate, blend, ease_out_cubic
 
@@ -108,11 +108,13 @@ class Splash(Overlay):
 
     CYCLE = 1.7          # seconds for one heartbeat to draw and fade
 
-    def __init__(self, app, title, colors, family, scaling):
+    def __init__(self, app, title, colors, family, scaling, status=""):
         super().__init__(app, app, bg=colors["bg"])
         self.colors, s = colors, scaling
+        self.family, self.scaling = family, scaling
         c = self.canvas
         cx, cy = self.w / 2, self.h / 2 - 30 * s
+        self.cx = cx
 
         # Heartbeat line, centred above the title.
         box_w, box_h = 260 * s, 110 * s
@@ -126,15 +128,16 @@ class Splash(Overlay):
         self.dot = c.create_oval(0, 0, 0, 0, fill=colors["accent"], outline="")
 
         c.create_text(cx, cy + 30 * s, text=title, fill=colors["text"], font=(family, -round(34 * s), "bold"))
-        self.status = c.create_text(cx, cy + 74 * s, text="Starting…", fill=colors["muted"],
+        self.status = c.create_text(cx, cy + 74 * s, text=status, fill=colors["muted"],
                                     font=(family, -round(16 * s)))
         # A thin progress bar under the status text.
         bar_w = 220 * s
         self.bar_left, self.bar_w, self.bar_y = cx - bar_w / 2, bar_w, cy + 106 * s
         c.create_line(self.bar_left, self.bar_y, self.bar_left + bar_w, self.bar_y, fill=colors["track"],
-                      width=3 * s, capstyle="round")
+                      width=3 * s, capstyle="round", tags=("progress",))
         self.bar = c.create_line(self.bar_left, self.bar_y, self.bar_left + 1, self.bar_y, fill=colors["text"],
-                                 width=3 * s, capstyle="round")
+                                 width=3 * s, capstyle="round", tags=("progress",))
+        self._button_images = []
         self.progress_shown, self.progress_target = 0.0, 0.0
 
         self.started = time.perf_counter()
@@ -149,6 +152,55 @@ class Splash(Overlay):
     def run(self):
         self.show()
         self._tick()
+
+    # ------------------------------------------------------------ first-launch language picker
+
+    def _rounded(self, w, h, radius, fill, border):
+        """A smooth (anti-aliased) rounded rectangle picture."""
+        ss = 4
+        img = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+        ImageDraw.Draw(img).rounded_rectangle([0, 0, w * ss - 1, h * ss - 1], radius=radius * ss, fill=fill,
+                                              outline=border, width=2 * ss)
+        photo = ImageTk.PhotoImage(img.resize((w, h), Image.LANCZOS))
+        self._button_images.append(photo)       # keep a reference, or Tk would forget the picture
+        return photo
+
+    def ask_language(self, languages, prompt, on_choice):
+        """Show a button per language (instead of the progress bar) and wait for a click.
+        The heartbeat keeps looping meanwhile."""
+        c, s = self.canvas, self.scaling
+        c.itemconfigure("progress", state="hidden")
+        c.itemconfigure(self.status, text=prompt, fill=self.colors["text"])
+        w, h, gap = round(180 * s), round(52 * s), round(16 * s)
+        x = self.cx - (len(languages) * w + (len(languages) - 1) * gap) / 2
+        y = self.bar_y - 4 * s
+        for code, name in languages.items():
+            tag = "lang_" + code
+            normal = self._rounded(w, h, round(12 * s), self.colors["button"], self.colors["track"])
+            hover = self._rounded(w, h, round(12 * s), self.colors["button_hover"], self.colors["accent"])
+            image = c.create_image(x, y, image=normal, anchor="nw", tags=(tag, "language_button"))
+            c.create_text(x + w / 2, y + h / 2, text=name, fill=self.colors["text"],
+                          font=(self.family, -round(17 * s), "bold"), tags=(tag, "language_button"))
+
+            def enter(event, i=image, img=hover):
+                c.itemconfigure(i, image=img)
+                c.configure(cursor="hand2")
+
+            def leave(event, i=image, img=normal):
+                c.itemconfigure(i, image=img)
+                c.configure(cursor="")
+
+            c.tag_bind(tag, "<Enter>", enter)
+            c.tag_bind(tag, "<Leave>", leave)
+            c.tag_bind(tag, "<Button-1>", lambda event, code_=code: self._choose(code_, on_choice))
+            x += w + gap
+
+    def _choose(self, code, on_choice):
+        self.canvas.delete("language_button")
+        self.canvas.configure(cursor="")
+        self.canvas.itemconfigure("progress", state="normal")
+        self.canvas.itemconfigure(self.status, fill=self.colors["muted"])
+        on_choice(code)
 
     def _points_up_to(self, distance):
         """The heartbeat line's points from the start up to `distance` pixels along it."""
@@ -184,13 +236,13 @@ class Splash(Overlay):
                            self.bar_left + max(1, self.bar_w * self.progress_shown), self.bar_y)
         self.after(16, self._tick)
 
-    def finish(self, minimum_seconds=1.4, on_done=None):
+    def finish(self, minimum_seconds=1.4, on_done=None, ready_text=""):
         """Fade into the app - but show the splash for at least `minimum_seconds`."""
         if self.finishing or self.closed:
             return
         self.finishing = True
         self.progress_target = 1.0
-        self.set_status("Ready")
+        self.set_status(ready_text)
         wait = max(0.0, minimum_seconds - (time.perf_counter() - self.started))
         self.after(int(wait * 1000) + 300, lambda: self.fade_out(500, on_done))
 
