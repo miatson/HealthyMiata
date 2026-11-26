@@ -1,4 +1,4 @@
-"""
+﻿"""
 app.py - the window of HealthyMiata.
 
 Run it with:  py app.py        (or build the .exe with build_exe.bat)
@@ -29,11 +29,12 @@ import customtkinter as ctk
 
 from checks import BAD, INFO, OK, WARN, CheckResult, run_all_checks
 from specs import collect_specs
+from transitions import PaintDrip, Splash, crossfade, screenshot
 from ui_effects import (FastFrame, FastLabel, SmoothScrollFrame, TabSwitcher, Toast, animate, blend,
                         fade_in, resolve)
 
 APP_NAME = "HealthyMiata"
-APP_VERSION = "0.5"
+APP_VERSION = "0.6"
 FONT_FAMILY = "Segoe UI"
 
 # Colours: (light mode = warm beige, dark mode = deep charcoal)
@@ -60,7 +61,7 @@ STATUS_ORDER = {BAD: 0, WARN: 1, OK: 2, INFO: 3}
 ANIMATED_CARDS = 7      # only the first few cards (the ones you can see) animate in
 
 THEMES = ["System", "Light", "Dark"]
-THEME_ICONS = {"System": "◐", "Light": "☀", "Dark": "☾"}
+THEME_ICONS = {"System": "â—", "Light": "â€", "Dark": "âľ"}
 SETTINGS_FILE = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME, "settings.json")
 
 
@@ -112,6 +113,7 @@ class HealthyMiataApp(ctk.CTk):
         self.settings = load_settings()
         ctk.set_appearance_mode(self.settings.get("theme", "System"))
         super().__init__(fg_color=BACKGROUND)
+        self.attributes("-alpha", 0.0)     # invisible until the splash screen covers it
         FastLabel.family = FONT_FAMILY
         try:
             FastLabel.set_scaling(ctk.ScalingTracker.get_widget_scaling(self))
@@ -143,6 +145,9 @@ class HealthyMiataApp(ctk.CTk):
         self.wrap_width = 720
         self.resize_job = None
         self.skeleton_bars = []
+        self.splash = None
+        self.page_overlay = None
+        self.painting = False
 
         # Layout (the footer is packed before the pages so it stays at the bottom)
         self.build_header()
@@ -158,14 +163,52 @@ class HealthyMiataApp(ctk.CTk):
         self.bind("<Configure>", self.on_resize)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
-        self.after(250, self.start_scan)
-        self.after(500, self.load_specs)
+        self.after(1, self.start_splash)
+        self.after(150, self.start_scan)
+        self.after(400, self.load_specs)
 
     # CustomTkinter calls this whenever light/dark mode changes (also when
     # Windows itself switches while the theme is set to "System").
     def _set_appearance_mode(self, mode_string):
         super()._set_appearance_mode(mode_string)
         FastLabel.refresh_theme()
+
+    def _windows_set_titlebar_color(self, color_mode):
+        """Replaces CustomTkinter's version, which hides and re-shows the whole window
+        on every theme change (a visible flash). Windows 10/11 can recolour the title bar
+        directly - we just ask it to redraw the window frame afterwards."""
+        value = ctypes.c_int(1 if color_mode.lower() == "dark" else 0)
+        try:
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            for attribute in (20, 19):    # DWMWA_USE_IMMERSIVE_DARK_MODE (new / older Windows 10)
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value),
+                                                              ctypes.sizeof(value)) == 0:
+                    break
+            # SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+            ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0010 | 0x0020)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ splash screen
+
+    def start_splash(self):
+        """Cover the window with the splash screen while everything loads underneath."""
+        try:
+            self.update_idletasks()
+            self.splash = Splash(self, APP_NAME, family=FONT_FAMILY, scaling=FastLabel.scaling, colors={
+                "bg": resolve(BACKGROUND), "text": resolve(TEXT), "muted": resolve(MUTED),
+                "track": resolve(BORDER), "accent": STATUS_STYLE[OK]["color"],
+            })
+            self.splash.run()
+            self.after(15000, self.end_splash)      # safety net: never stay on the splash forever
+        except Exception:
+            self.splash = None
+        finally:
+            self.attributes("-alpha", 1.0)          # the app underneath may now become visible
+
+    def end_splash(self):
+        if self.splash and not self.splash.closed:
+            self.splash.finish(on_done=lambda: setattr(self, "splash", None))
 
     # ------------------------------------------------------------ building blocks
 
@@ -248,9 +291,9 @@ class HealthyMiataApp(ctk.CTk):
         self.summary.pack(fill="x", padx=36, pady=(0, 10))
         top_row = FastFrame(self.summary, bg=CARD)
         top_row.pack(fill="x", padx=24, pady=(18, 0))
-        self.summary_dot = self.text(top_row, "●", size=20, color=STATUS_STYLE[INFO]["color"])
+        self.summary_dot = self.text(top_row, "â—Ź", size=20, color=STATUS_STYLE[INFO]["color"])
         self.summary_dot.pack(side="left", padx=(0, 12))
-        self.summary_title = self.text(top_row, "Getting ready…", size=24, weight="bold")
+        self.summary_title = self.text(top_row, "Getting readyâ€¦", size=24, weight="bold")
         self.summary_title.pack(side="left")
         self.summary_text = self.text(self.summary, "", size=16, color=SECONDARY)
         self.summary_text.pack(fill="x", padx=(26, 26), pady=(2, 20))
@@ -277,21 +320,28 @@ class HealthyMiataApp(ctk.CTk):
     # ------------------------------------------------------------ tabs
 
     def show_page(self, name, animated=True):
-        if name == self.current_page:
+        if name == self.current_page or self.painting:
             return
         pages = {"Health": self.health_page, "System": self.system_page}
         actions = {"Health": self.health_actions, "System": self.system_actions}
-        if self.current_page:
-            pages[self.current_page].place_forget()
-            actions[self.current_page].pack_forget()
-        actions[name].pack(side="right")
+        old = self.current_page
         self.current_page = name
-        self.tabs.select(name, animated=animated)     # the underline slides to the clicked tab
 
-        page = pages[name]
-        page.place(relx=0, rely=0, relwidth=1, relheight=1)
-        if animated:
-            fade_in(page, 280)                         # and the page's text fades in
+        def switch():
+            if old:
+                pages[old].place_forget()
+                actions[old].pack_forget()
+            actions[name].pack(side="right")
+            pages[name].place(relx=0, rely=0, relwidth=1, relheight=1)
+
+        self.tabs.select(name, animated=animated)     # the underline slides to the clicked tab
+        if animated and old and not self.splash:
+            if self.page_overlay and not self.page_overlay.closed:
+                self.page_overlay.close()             # clicked again mid-fade: finish the old one
+            # A picture of the old page fades away while the new page appears underneath.
+            self.page_overlay = crossfade(self, self.pages, resolve(BACKGROUND), switch)
+        else:
+            switch()
 
     # ------------------------------------------------------------ animations
 
@@ -387,13 +437,13 @@ class HealthyMiataApp(ctk.CTk):
         self.scanning = True
         self.scan_generation += 1
         self.scan_started = time.perf_counter()
-        self.scan_button.configure(state="disabled", text="Scanning…")
+        self.scan_button.configure(state="disabled", text="Scanningâ€¦")
         self.copy_report_button.configure(state="disabled")
 
         self.clear(self.health_list)
         self.health_list.scroll_to_top()
         self.show_skeletons(self.health_list, 4)
-        self.summary_title.configure(text="Scanning your PC…")
+        self.summary_title.configure(text="Scanning your PCâ€¦")
         self.summary_text.configure(text="Reading system logs and hardware status")
         fade_in(self.summary, 300)
         self.progress_value, self.progress_target = 0.0, 0.04
@@ -418,6 +468,8 @@ class HealthyMiataApp(ctk.CTk):
         self.progress_target = max(self.progress_target, fraction)
         self.summary_text.configure(text=text)
         self.start_animation_loop()
+        if self.splash:
+            self.splash.set_status(text, fraction)
 
     def show_results(self, results):
         self.results = results
@@ -443,7 +495,7 @@ class HealthyMiataApp(ctk.CTk):
             title, status = "Everything looks good", OK
         self.summary_title.configure(text=title)
         self.summary_text.configure(
-            text=f"{len(issues)} issues  ·  {len(warnings)} warnings  ·  {len(healthy)} OK"
+            text=f"{len(issues)} issues  Â·  {len(warnings)} warnings  Â·  {len(healthy)} OK"
                  f"        Scanned at {self.last_scan:%H:%M} in {elapsed:.0f} s")
         end_color = STATUS_STYLE[status]["color"]
         self.summary_dot.color = end_color            # final colour (fade_in uses it)
@@ -456,6 +508,7 @@ class HealthyMiataApp(ctk.CTk):
                 builders.append(lambda h=heading, n=len(items): self.section_heading(self.health_list, h, n))
                 builders += [lambda r=r: self.result_card(r) for r in items]
         self.reveal(builders, "scan_generation")
+        self.end_splash()          # the cards slide in while the splash fades away
 
     def section_heading(self, parent, text, count=None):
         label_text = text.upper() + (f"   {count}" if count is not None else "")
@@ -471,7 +524,7 @@ class HealthyMiataApp(ctk.CTk):
         card.grid_columnconfigure(1, weight=1)
 
         # Row 0: coloured dot, title, status word
-        self.text(card, "●", size=15, color=style["color"]).grid(row=0, column=0, padx=(24, 12), pady=(20, 0))
+        self.text(card, "â—Ź", size=15, color=style["color"]).grid(row=0, column=0, padx=(24, 12), pady=(20, 0))
         self.text(card, result.title, size=19, weight="bold").grid(row=0, column=1, sticky="w", pady=(20, 0))
         self.text(card, style["label"], size=14, weight="bold", color=style["color"]
                   ).grid(row=0, column=2, padx=(10, 24), pady=(20, 0), sticky="e")
@@ -494,7 +547,7 @@ class HealthyMiataApp(ctk.CTk):
                 buttons = FastFrame(box, bg=SUBTLE)
                 buttons.pack(anchor="w", padx=16, pady=(12, 0))
                 for text, target in result.actions:
-                    ctk.CTkButton(buttons, text=text + "  ↗", height=36, corner_radius=8, font=font(14),
+                    ctk.CTkButton(buttons, text=text + "  â†—", height=36, corner_radius=8, font=font(14),
                                   fg_color=CARD, hover_color=BORDER, text_color=TEXT, border_width=1,
                                   border_color=BORDER_STRONG, width=10, bg_color=SUBTLE,
                                   command=lambda t=target, n=text: self.run_action(t, n)
@@ -504,7 +557,7 @@ class HealthyMiataApp(ctk.CTk):
         # "Show details" dropdown with the technical info. The text is only
         # created the first time it's opened, which keeps the list light.
         if result.details:
-            toggle = self.text(card, "Show details   ▾", size=15, color=MUTED, cursor="hand2")
+            toggle = self.text(card, "Show details   â–ľ", size=15, color=MUTED, cursor="hand2")
             toggle.grid(row=row, column=1, sticky="w", pady=(14, 0))
             toggle.details = None
             toggle.details_row = row + 1
@@ -518,7 +571,7 @@ class HealthyMiataApp(ctk.CTk):
 
     def toggle_details(self, card, toggle, lines):
         if toggle.details is None:           # first time: create the details text
-            text = "\n".join(f"•   {line}" for line in lines)
+            text = "\n".join(f"â€˘   {line}" for line in lines)
             toggle.details = self.text(card, text, size=15, color=SECONDARY, wrap=20)
             toggle.details.grid(row=toggle.details_row, column=1, columnspan=2, sticky="w",
                                 padx=(0, 24), pady=(6, 0))
@@ -526,10 +579,10 @@ class HealthyMiataApp(ctk.CTk):
         details = toggle.details
         if details.winfo_manager():          # currently shown -> hide it
             details.grid_remove()
-            toggle.configure(text="Show details   ▾")
+            toggle.configure(text="Show details   â–ľ")
         else:                                # currently hidden -> show it, fading in
             details.grid()
-            toggle.configure(text="Hide details   ▴")
+            toggle.configure(text="Hide details   â–´")
             fade_in(details, 300)
 
     def run_action(self, target, name):
@@ -546,7 +599,7 @@ class HealthyMiataApp(ctk.CTk):
             return
         self.loading_specs = True
         self.specs_generation += 1
-        self.refresh_button.configure(state="disabled", text="Loading…")
+        self.refresh_button.configure(state="disabled", text="Loadingâ€¦")
         self.copy_specs_button.configure(state="disabled")
         self.clear(self.system_list)
         self.system_list.scroll_to_top()
@@ -672,7 +725,7 @@ class HealthyMiataApp(ctk.CTk):
         self.toast.show(message)
 
     def build_report(self):
-        lines = [f"{APP_NAME} report  —  {self.last_scan:%Y-%m-%d %H:%M}", ""]
+        lines = [f"{APP_NAME} report  â€”  {self.last_scan:%Y-%m-%d %H:%M}", ""]
         if self.specs:
             lines += [f"{label}: {value}" for label, value in self.specs["summary"]] + [""]
         for r in sorted(self.results, key=lambda r: STATUS_ORDER[r.status]):
@@ -687,7 +740,7 @@ class HealthyMiataApp(ctk.CTk):
     def copy_specs(self):
         if not self.specs:
             return
-        lines = [f"{APP_NAME} — PC specs", "", "== At a glance =="]
+        lines = [f"{APP_NAME} â€” PC specs", "", "== At a glance =="]
         lines += [f"    {title}: {value}" + (f"  ({detail})" if detail else "")
                   for title, value, detail in self.specs["overview"]]
         lines.append("")
@@ -729,36 +782,39 @@ class HealthyMiataApp(ctk.CTk):
         self.theme_button.configure(text=f"{THEME_ICONS[theme]}  {theme}")
 
     def cycle_theme(self):
+        if self.painting or self.splash:
+            return
         current = self.settings.get("theme", "System")
         theme = THEMES[(THEMES.index(current) + 1) % len(THEMES)]
         self.settings["theme"] = theme
-        with self.paused_drawing():           # switch everything, then show it in one clean repaint
-            ctk.set_appearance_mode(theme)
-            self.update_theme_button()
-            self.update_idletasks()
+        old_mode, old_bg = ctk.get_appearance_mode(), resolve(BACKGROUND)
 
-    def paused_drawing(self):
-        """Temporarily stop Windows from painting the window, so big changes appear all at once
-        instead of being drawn piece by piece."""
-        app = self
+        try:
+            drip = PaintDrip(self, screenshot(self), old_bg)    # a picture of the app in the old theme
+            drip.show()
+        except Exception:
+            drip = None
 
-        class Pause:
-            def __enter__(self):
-                try:
-                    self.hwnd = ctypes.windll.user32.GetParent(app.winfo_id())
-                    ctypes.windll.user32.SendMessageW(self.hwnd, 0x000B, 0, 0)    # WM_SETREDRAW off
-                except Exception:
-                    self.hwnd = None
+        # Switch the real app underneath, hidden behind the picture.
+        ctk.set_appearance_mode(theme)
+        self.update_theme_button()
+        self.update_idletasks()
 
-            def __exit__(self, *exc):
-                if self.hwnd:
-                    ctypes.windll.user32.SendMessageW(self.hwnd, 0x000B, 1, 0)    # WM_SETREDRAW on
-                    # Repaint the whole window and everything inside it, right now.
-                    flags = 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400   # invalidate, erase, children, now, frame
-                    ctypes.windll.user32.RedrawWindow(self.hwnd, None, None, flags)
-                return False
+        if drip is None:
+            return
+        if ctk.get_appearance_mode() == old_mode:   # e.g. Dark â†’ System when Windows is dark: no change
+            drip.fade_out(200)
+            return
 
-        return Pause()
+        # Pour the new colour over the old picture, then fade into the real (new-themed) app.
+        self.painting = True
+        new_bg = resolve(BACKGROUND)
+        sheen = blend(new_bg, "#ffffff", 0.35 if ctk.get_appearance_mode() == "Light" else 0.10)
+
+        def covered():
+            drip.fade_out(420, on_done=lambda: setattr(self, "painting", False))
+
+        drip.run(new_bg, sheen, covered)
 
     def bind_shortcuts(self):
         self.bind("<F5>", lambda e: self.refresh_current())
