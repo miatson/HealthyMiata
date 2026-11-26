@@ -39,6 +39,8 @@ class CheckResult:
     fix: list[str] = field(default_factory=list)
     actions: list[tuple] = field(default_factory=list)   # (button text, what to open)
     details: list[str] = field(default_factory=list)
+    key: str = ""                                         # which check this is (set by run_all_checks)
+    extra: dict = field(default_factory=dict)             # facts the Diagnosis uses (see diagnosis.py)
 
 
 # What each button opens: a text is opened like double-clicking it,
@@ -152,6 +154,7 @@ ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object { $_.TimeCreated.To
         fix=[t("fix_save_work"), t("fix_update_bios_board", board=board), t("fix_expo"), t("fix_psu_cables")],
         actions=[action("reliability")],
         details=[t("restarts_detail", time=x) for x in times[:10]],
+        extra={"count": count},
     )
 
 
@@ -240,7 +243,7 @@ ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object {
         return CheckResult(
             title, WARN, tn("gpu_quiet", count, hours=f"{quiet_for:.0f}"),
             fix=[t("fix_quiet_gpu"), t("fix_freezing_again")],
-            details=details,
+            details=details, extra={"quiet": True},
         )
     software = gpu_software(info)
     return CheckResult(
@@ -248,7 +251,7 @@ ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object {
         fix=[t("fix_check_device_errors"), t("fix_reset_gpu_oc", software=software),
              t("fix_reinstall_gpu", software=software)],
         actions=[action("reliability")],
-        details=details,
+        details=details, extra={"quiet": False, "software": software},
     )
 
 
@@ -284,11 +287,13 @@ ConvertTo-Json -Compress -InputObject @($top | ForEach-Object {
         return CheckResult(
             title, WARN, tn("dev_quiet", worst["count"], hours=f"{quiet_for:.0f}"),
             fix=[t("fix_quiet_device")], actions=[action("device_manager")], details=details,
+            extra={"quiet": True},
         )
     return CheckResult(
         title, BAD if worst["count"] >= 200 else WARN, t("dev_bad", count=worst["count"]),
         fix=[t("fix_open_devmgr"), t("fix_find_device"), t("fix_update_driver"), t("fix_disable_device")],
         actions=[action("device_manager")], details=details,
+        extra={"quiet": False, "source": worst["sample"][:70] or worst["source"]},
     )
 
 
@@ -321,7 +326,7 @@ ConvertTo-Json -Compress -InputObject @($devs | ForEach-Object {
         title, BAD, tn("pd_bad", len(broken), name=first["name"], problem=device_problem(first["code"])),
         fix=[t("fix_find_yellow"), t("fix_update_driver_menu"), t("fix_uninstall_device")],
         actions=[action("device_manager")],
-        details=details,
+        details=details, extra={"name": first["name"]},
     )
 
 
@@ -346,7 +351,7 @@ ConvertTo-Json -Compress -InputObject @($ev | ForEach-Object {
         title, WARN, tn("crash_bad", top_count, app=top_app),
         fix=[t("fix_update_app", app=top_app), t("fix_game_gpu"), t("fix_reliability")],
         actions=[action("reliability")],
-        details=details,
+        details=details, extra={"app": top_app},
     )
 
 
@@ -446,7 +451,7 @@ ConvertTo-Json -Compress -InputObject @(Get-Volume | Where-Object { $_.DriveLett
         title, status, t("space_bad", letter=v["letter"], free=v["freeGB"], percent=f"{percent:.0f}"),
         fix=[t("fix_storage_cleanup"), t("fix_uninstall_unused"), t("fix_recycle_bin")],
         actions=[action("storage")],
-        details=details,
+        details=details, extra={"letter": v["letter"]},
     )
 
 
@@ -472,11 +477,11 @@ $pending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component
 
     if data["pending"]:
         return CheckResult(title, WARN, t("upd_pending"), fix=[t("fix_restart_save")],
-                           actions=[action("windows_update")], details=details)
+                           actions=[action("windows_update")], details=details, extra={"problem": "pending"})
     if age is not None and age > 60:
         return CheckResult(title, BAD if age > 120 else WARN, t("upd_old", days=age),
                            fix=[t("fix_check_updates"), t("fix_update_troubleshooter")],
-                           actions=[action("windows_update")], details=details)
+                           actions=[action("windows_update")], details=details, extra={"problem": "old"})
     when = tn("days_ago", age) if age is not None else t("recently")
     return CheckResult(title, OK, t("upd_ok", when=when), details=details)
 
@@ -512,14 +517,14 @@ ConvertTo-Json -Compress -Depth 3 -InputObject ([pscustomobject]@{ av = $av; fw 
 
     if antiviruses and not active:
         return CheckResult(title, BAD, t("av_none"), fix=[t("fix_av_on")],
-                           actions=[action("security")], details=details)
+                           actions=[action("security")], details=details, extra={"problem": "no_av"})
     if any(not is_current(a["state"]) for a in active):
         return CheckResult(title, WARN, t("av_old", name=active[0]["name"]), fix=[t("fix_av_update")],
-                           actions=[action("security")], details=details)
+                           actions=[action("security")], details=details, extra={"problem": "old_defs"})
     if firewall_off:
         names = t("and").join(profile_name(n) for n in firewall_off)
         return CheckResult(title, WARN, t("fw_off", profiles=names), fix=[t("fix_fw_on")],
-                           actions=[action("security")], details=details)
+                           actions=[action("security")], details=details, extra={"problem": "firewall"})
     name = active[0]["name"] if active else t("av_fallback")
     return CheckResult(title, OK, t("sec_ok", name=name), details=details)
 
@@ -588,7 +593,8 @@ def check_bios_and_drivers(info: dict) -> CheckResult:
         fix.append(t("fix_gpu_driver_update", software=gpu_software(info)))
     sentence = t("and").join(problems)
     summary = sentence[0].upper() + sentence[1:] + t("bios_suffix")
-    return CheckResult(title, WARN, summary, fix=fix, actions=actions, details=details)
+    return CheckResult(title, WARN, summary, fix=fix, actions=actions, details=details,
+                       extra={"bios_old": bios_old, "gpu_old": gpu_old, "board": info["boardModel"]})
 
 
 # --------------------------------------------------------------------------
@@ -626,9 +632,11 @@ def run_all_checks(on_progress=None) -> list[CheckResult]:
 
     def safe_run(title_key, check):
         try:
-            return check()
+            result = check()
         except Exception as error:      # one broken check shouldn't stop the rest
-            return CheckResult(t(title_key), INFO, t("check_failed"), details=[str(error)])
+            result = CheckResult(t(title_key), INFO, t("check_failed"), details=[str(error)])
+        result.key = title_key          # e.g. "t_gpu" - lets the Diagnosis know which check this is
+        return result
 
     results = [None] * len(checks)
     with ThreadPoolExecutor(max_workers=5) as pool:

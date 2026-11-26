@@ -73,9 +73,12 @@ class Overlay(tkinter.Toplevel):
         self.update_idletasks()
 
     def follow(self):
-        """Move along if the app window was moved."""
-        x, y, w, h = screen_area(self.cover)
-        self.geometry(f"{w}x{h}+{x}+{y}")
+        """Move along if the app window was moved (only touches the window when it actually moved)."""
+        area = screen_area(self.cover)
+        if area != getattr(self, "_last_area", None):
+            self._last_area = area
+            x, y, w, h = area
+            self.geometry(f"{w}x{h}+{x}+{y}")
 
     def fade_out(self, duration_ms=300, on_done=None):
         def step(t):

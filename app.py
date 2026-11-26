@@ -26,9 +26,10 @@ from datetime import datetime
 import customtkinter as ctk
 
 import i18n
-from canvas_list import (CanvasList, CardBlock, HeadingBlock, LanguageBlock, MessageBlock, NoteBlock,
-                         OverviewBlock, SkeletonBlock, SpecBlock)
+from canvas_list import (CanvasList, CardBlock, DiagnosisBlock, HeadingBlock, LanguageBlock, MessageBlock,
+                         NoteBlock, OverviewBlock, SkeletonBlock, SpecBlock)
 from checks import BAD, INFO, OK, WARN, CheckResult, run_all_checks
+from diagnosis import build_diagnosis, split_steps
 from i18n import LANGUAGES, t, tn
 from specs import collect_specs
 from theme import (BACKGROUND, BORDER, BORDER_STRONG, CARD, FONT_FAMILY, MUTED, PRIMARY, PRIMARY_HOVER,
@@ -37,7 +38,7 @@ from transitions import Splash, crossfade
 from ui_effects import FastFrame, FastLabel, TabSwitcher, Toast, animate, blend, fade_in, resolve
 
 APP_NAME = "HealthyMiata"
-APP_VERSION = "0.8"
+APP_VERSION = "0.9"
 
 PAGES = ["Health", "System", "Settings"]
 THEMES = ["System", "Light", "Dark"]
@@ -348,13 +349,13 @@ class HealthyMiataApp(ctk.CTk):
         self.show_settings()
         return page
 
-    def show_settings(self):
+    def show_settings(self, reveal_note=False):
         chosen = self.settings.get("language", i18n.LANG)
-        self.settings_list.set_blocks([
-            LanguageBlock(chosen, needs_restart=chosen != i18n.LANG, on_select=self.choose_language,
-                          on_restart=self.restart_app),
-            NoteBlock(t("more_settings")),
-        ])
+        language = LanguageBlock(chosen, needs_restart=chosen != i18n.LANG, on_select=self.choose_language,
+                                 on_restart=self.restart_app)
+        self.settings_list.set_blocks([language, NoteBlock(t("more_settings"))])
+        if reveal_note:
+            language.reveal_note(self.settings_list)
 
     # ------------------------------------------------------------ settings actions
 
@@ -363,7 +364,7 @@ class HealthyMiataApp(ctk.CTk):
         used after a restart (the Settings card offers a 'Restart now' button)."""
         self.settings["language"] = code
         save_settings(self.settings)
-        self.show_settings()
+        self.show_settings(reveal_note=True)
 
     def restart_app(self):
         if getattr(sys, "frozen", False):           # running as HealthyMiata.exe
@@ -515,7 +516,8 @@ class HealthyMiataApp(ctk.CTk):
         self.summary_dot.color = STATUS_STYLE[status]["color"]
         self.summary_dot.configure(fg=self.summary_dot.color)
 
-        blocks = []
+        steps, more = split_steps(build_diagnosis(results))
+        blocks = [DiagnosisBlock(steps, more)]           # "what to do, in order" comes first
         for heading, items in (("heading_attention", issues + warnings), ("heading_good", healthy),
                                ("heading_other", info)):
             if items:

@@ -30,6 +30,7 @@ Every result has:
 
 ## Features
 
+- **Diagnosis**: a short, ordered to-do list at the top, built from all the results, with the most useful step first and related problems merged into one.
 - **System tab** with an "At a glance" overview and full specs (Windows, CPU, GPU, RAM sticks, motherboard/BIOS, drives, displays, network, audio). Click any value to copy it.
 - **Copy report / Copy specs**: a ready-to-paste text report for forums or Discord (no IP or MAC addresses).
 - **Light (beige) and dark themes**, smooth scrolling and transitions.
@@ -59,6 +60,7 @@ The app is created at `dist\HealthyMiata.exe`.
 |---|---|
 | `app.py` | The window: tabs, buttons, start-up, settings |
 | `checks.py` | The 16 health checks |
+| `diagnosis.py` | Turns the results into the ordered "Diagnosis" steps |
 | `specs.py` | Collects the PC specs for the System tab |
 | `canvas_list.py` | The scrolling lists, drawn on one canvas (no ghosting) |
 | `transitions.py` | Splash screen, language picker, cross-fades |
@@ -70,7 +72,7 @@ The app is created at `dist\HealthyMiata.exe`.
 
 ## Status
 
-Early version (v0.8), made as a learning project. Feedback and ideas are welcome.
+Early version (v0.9), made as a learning project. Feedback and ideas are welcome.
 
 ## License
 

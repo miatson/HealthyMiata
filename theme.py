@@ -14,14 +14,14 @@ CARD          = ("#fbf8f2", "#131417")
 BORDER        = ("#e7dece", "#212328")
 BORDER_STRONG = ("#d5c8b2", "#2f3238")
 SUBTLE        = ("#f0e9dc", "#1b1d21")   # "How to fix" box, tiles, loading placeholders
-TEXT          = ("#2a251f", "#eceef1")
+TEXT          = ("#2a251f", "#d5d8dd")   # dark mode: soft light grey instead of near-white
 SECONDARY     = ("#5a5145", "#b1b7c0")   # summaries and details
 MUTED         = ("#76695a", "#9da4ae")   # labels, hints (contrast raised for readability)
-HOVER_GLOW    = ("#3a332a", "#ffffff")   # colour of the soft outline around whatever the mouse is over
+HOVER_GLOW    = ("#3a332a", "#c8ccd2")   # colour of the soft outline around whatever the mouse is over
 LINK_HOVER    = ("#a3561a", "#7aa7ff")
-PRIMARY       = ("#3a332a", "#e5e7eb")
-PRIMARY_HOVER = ("#51483c", "#c9cdd3")
-PRIMARY_TEXT  = ("#fbf8f2", "#0b0c0e")
+PRIMARY       = ("#3a332a", "#c8ccd2")   # main buttons, tab underline, toast
+PRIMARY_HOVER = ("#51483c", "#b3b8bf")
+PRIMARY_TEXT  = ("#e9e3d7", "#0b0c0e")   # text on main buttons (light mode: soft cream, not white)
 
 STATUS_STYLE = {
     BAD:  {"color": "#d04545", "label": "Issue"},
